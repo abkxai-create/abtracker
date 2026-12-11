@@ -123,11 +123,12 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
       let defaultSpId = '';
       let defaultSpName = 'Unassigned';
       let defaultMobile = '';
-      let defaultCompany = prefilledCompanyName || '';
+      const safePrefilledCompany = typeof prefilledCompanyName === 'string' ? prefilledCompanyName : '';
+      let defaultCompany = safePrefilledCompany;
 
-      if (prefilledCompanyName) {
+      if (safePrefilledCompany) {
         const found = companies.find(
-          (c) => c.companyName.toLowerCase() === prefilledCompanyName.toLowerCase()
+          (c) => c.companyName.toLowerCase() === safePrefilledCompany.toLowerCase()
         );
         if (found) {
           defaultCompany = found.companyName;

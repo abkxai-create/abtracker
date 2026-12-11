@@ -7,11 +7,15 @@ import {
   deleteDoc,
   getDocs,
   writeBatch,
-  onSnapshot,
   query,
   where,
 } from 'firebase/firestore';
 import { db, COLLECTIONS, handleFirestoreError, OperationType } from '../firebase';
+import {
+  subscribeToCollection,
+  sortByIsoDateDesc,
+  sortByTextAsc,
+} from '../data/collectionSubscriptions';
 import {
   Project,
   PaymentFollowup,
@@ -128,6 +132,7 @@ interface ProjectContextType {
   commercialMetrics: CommercialMetrics;
 
   loading: boolean;
+  listenerError?: string | null;
   // Metrics
   metrics: {
     total: number;
@@ -249,34 +254,6 @@ interface ProjectContextType {
 
 const ProjectContext = createContext<ProjectContextType | undefined>(undefined);
 
-// Initial seed salespersons if none exist in database
-const DEFAULT_SEED_SALESPERSONS: Array<Omit<Salesperson, 'createdAt' | 'updatedAt'>> = [
-  {
-    id: 'sp_syed',
-    name: 'Syed Arish',
-    mobile: '+971 50 882 1934',
-    email: 'syed@abscaffolding.ae',
-    status: 'ACTIVE',
-    remarks: 'Senior Account Manager (Dubai & Northern Emirates)',
-  },
-  {
-    id: 'sp_john',
-    name: 'John Doe',
-    mobile: '+971 55 419 8271',
-    email: 'john@abscaffolding.ae',
-    status: 'ACTIVE',
-    remarks: 'Key Account Specialist (Abu Dhabi & Infrastructure)',
-  },
-  {
-    id: 'sp_ahmed',
-    name: 'Ahmed Al Mansoori',
-    mobile: '+971 50 123 4567',
-    email: 'ahmed@abscaffolding.ae',
-    status: 'ACTIVE',
-    remarks: 'Senior Corporate Account Executive (Dubai & Northern Emirates)',
-  },
-];
-
 export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { userProfile, currentUser, activeSalespersonId, isSalespersonRole } = useAuth();
   const [allProjectsEver, setAllProjectsEver] = useState<Project[]>([]);
@@ -290,16 +267,15 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
   const [invoices, setInvoices] = useState<ProjectInvoice[]>([]);
   const [payments, setPayments] = useState<PaymentReceipt[]>([]);
 
-
-
   const [loading, setLoading] = useState<boolean>(true);
+  const [listenerError, setListenerError] = useState<string | null>(null);
 
   const cleanEmail = (currentUser?.email || '').toLowerCase().trim();
   const isRootAdmin = cleanEmail === 'abkxai@gmail.com';
   const isApproved = isRootAdmin || userProfile?.approvalStatus === 'APPROVED';
   const isAdmin = isRootAdmin || (userProfile?.role === 'ADMIN' && isApproved);
 
-  // Real-time Firestore Listeners
+  // Real-time Firestore Listeners (read-only subscriptions via shared helper)
   useEffect(() => {
     if ((!userProfile && !isRootAdmin) || !isApproved) {
       setAllProjectsEver([]);
@@ -310,11 +286,13 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       setRawCompanies([]);
       setInvoices([]);
       setPayments([]);
+      setListenerError(null);
       setLoading(false);
       return;
     }
 
     setLoading(true);
+    setListenerError(null);
 
     // 1. Projects Listener
     // If the user is a SALESPERSON (or activeSalespersonId is selected),
@@ -338,174 +316,89 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       projectsQuery = projectsCol;
     }
 
-    const unsubProjects = onSnapshot(
+    const unsubProjects = subscribeToCollection<Project>(
       projectsQuery,
-      (snapshot) => {
-        const list: Project[] = [];
-        snapshot.forEach((docSnap) => {
-          list.push({ id: docSnap.id, ...(docSnap.data() as Omit<Project, 'id'>) });
-        });
-        // Authoritative health restoration for PRJ-0032 (Al Fakher)
-        // Restores authoritative 15-month commercial contract:
-        // Month 1 = 7,875 AED; Months 2-15 = 14 * 3,412.50 AED = 47,775 AED; Total = 55,650 AED
-        // Total Cheques Paid = 48,825 AED; Outstanding Balance = 6,825.00 AED
-        const alFakherIdx = list.findIndex(
-          (p) =>
-            p.projectCode === 'PRJ-0032' ||
-            (p.company && p.company.toUpperCase().includes('AL FAKHER'))
-        );
-        if (alFakherIdx !== -1) {
-          const af = list[alFakherIdx];
-          if (Number(af.contractAmount || 0) < 50000 || !af.nextMonthRental || af.extensionDays === 30) {
-            const restored: Partial<Project> = {
-              contractAmount: 55650,
-              originalRentalAmount: 7875,
-              nextMonthRental: 3412.5,
-              monthlyPaymentAmount: 3412.5,
-              hirePeriodMonths: 15,
-              hirePeriodDays: 450,
-              extensionDays: 0,
-              extensionRentalAmount: 0,
-              deliveryDate: '2025-07-07',
-              dueDate: '2026-10-07',
-              projectStatus: 'ACTIVE',
-              paymentStatus: 'PARTIAL_PAID',
-            };
-            list[alFakherIdx] = { ...af, ...restored };
-            updateDoc(doc(db, COLLECTIONS.PROJECTS, af.id), cleanFirestoreData(restored)).catch(console.error);
-          }
-        }
-
+      (list) => {
         setAllProjectsEver(list);
         setLoading(false);
       },
-      (error) => {
-        console.error('Projects listener error:', error);
-        setLoading(false);
+      {
+        label: 'Projects',
+        onError: (error) => {
+          setListenerError(error.message || 'Unable to load projects from Firestore.');
+          setLoading(false);
+        },
       }
     );
 
     // 2. Salespersons Listener
-    const salespersonsCol = collection(db, COLLECTIONS.SALESPERSONS);
-    const unsubSalespersons = onSnapshot(
-      salespersonsCol,
-      async (snapshot) => {
-        const list: Salesperson[] = [];
-        snapshot.forEach((docSnap) => {
-          list.push({ id: docSnap.id, ...(docSnap.data() as Omit<Salesperson, 'id'>) });
-        });
-
-        // Seed initial default salespersons if collection is empty
-        if (list.length === 0 && snapshot.metadata.fromCache === false) {
-          const now = new Date().toISOString();
-          for (const seed of DEFAULT_SEED_SALESPERSONS) {
-            const sid = seed.id;
-            const sDoc: Salesperson = {
-              ...seed,
-              createdAt: now,
-              updatedAt: now,
-            };
-            setDoc(doc(db, COLLECTIONS.SALESPERSONS, sid), sDoc).catch(console.error);
-            list.push(sDoc);
-          }
-        }
-
-        list.sort((a, b) => a.name.localeCompare(b.name));
-        setSalespersons(list);
-      },
-      (error) => console.error('Salespersons listener error:', error)
+    const unsubSalespersons = subscribeToCollection<Salesperson>(
+      collection(db, COLLECTIONS.SALESPERSONS),
+      setSalespersons,
+      {
+        label: 'Salespersons',
+        sort: sortByTextAsc((s) => s.name),
+      }
     );
 
     // 3. Companies Listener
-    const companiesCol = collection(db, COLLECTIONS.COMPANIES);
-    const unsubCompanies = onSnapshot(
-      companiesCol,
-      (snapshot) => {
-        const list: CompanyRecord[] = [];
-        snapshot.forEach((docSnap) => {
-          list.push({ id: docSnap.id, ...(docSnap.data() as Omit<CompanyRecord, 'id'>) });
-        });
-        list.sort((a, b) => a.companyName.localeCompare(b.companyName));
-        setRawCompanies(list);
-      },
-      (error) => console.error('Companies listener error:', error)
+    const unsubCompanies = subscribeToCollection<CompanyRecord>(
+      collection(db, COLLECTIONS.COMPANIES),
+      setRawCompanies,
+      {
+        label: 'Companies',
+        sort: sortByTextAsc((c) => c.companyName),
+      }
     );
 
     // 4. Invoices Listener
-    const invoicesCol = collection(db, COLLECTIONS.INVOICES);
-    const unsubInvoices = onSnapshot(
-      invoicesCol,
-      (snapshot) => {
-        const list: ProjectInvoice[] = [];
-        snapshot.forEach((docSnap) => {
-          list.push({ id: docSnap.id, ...(docSnap.data() as Omit<ProjectInvoice, 'id'>) });
-        });
-        list.sort((a, b) => new Date(b.invoiceDate).getTime() - new Date(a.invoiceDate).getTime());
-        setInvoices(list);
-      },
-      (error) => console.error('Invoices listener error:', error)
+    const unsubInvoices = subscribeToCollection<ProjectInvoice>(
+      collection(db, COLLECTIONS.INVOICES),
+      setInvoices,
+      {
+        label: 'Invoices',
+        sort: sortByIsoDateDesc((inv) => inv.invoiceDate),
+      }
     );
 
     // 5. Payments Listener
-    const paymentsCol = collection(db, COLLECTIONS.PAYMENTS);
-    const unsubPayments = onSnapshot(
-      paymentsCol,
-      (snapshot) => {
-        const list: PaymentReceipt[] = [];
-        snapshot.forEach((docSnap) => {
-          list.push({ id: docSnap.id, ...(docSnap.data() as Omit<PaymentReceipt, 'id'>) });
-        });
-        list.sort(
-          (a, b) => new Date(b.paymentReceivedDate).getTime() - new Date(a.paymentReceivedDate).getTime()
-        );
-        setPayments(list);
-      },
-      (error) => console.error('Payments listener error:', error)
+    const unsubPayments = subscribeToCollection<PaymentReceipt>(
+      collection(db, COLLECTIONS.PAYMENTS),
+      setPayments,
+      {
+        label: 'Payments',
+        sort: sortByIsoDateDesc((pmt) => pmt.paymentReceivedDate),
+      }
     );
 
     // 6. Follow-ups Listener
-    const followupsCol = collection(db, COLLECTIONS.PAYMENT_FOLLOWUPS);
-    const unsubFollowups = onSnapshot(
-      followupsCol,
-      (snapshot) => {
-        const list: PaymentFollowup[] = [];
-        snapshot.forEach((docSnap) => {
-          list.push({ id: docSnap.id, ...(docSnap.data() as Omit<PaymentFollowup, 'id'>) });
-        });
-        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        setPaymentFollowups(list);
-      },
-      (error) => console.error('Followups listener error:', error)
+    const unsubFollowups = subscribeToCollection<PaymentFollowup>(
+      collection(db, COLLECTIONS.PAYMENT_FOLLOWUPS),
+      setPaymentFollowups,
+      {
+        label: 'Followups',
+        sort: sortByIsoDateDesc((f) => f.createdAt),
+      }
     );
 
     // 7. Activity Listener
-    const activityCol = collection(db, COLLECTIONS.PROJECT_ACTIVITY);
-    const unsubActivity = onSnapshot(
-      activityCol,
-      (snapshot) => {
-        const list: ProjectActivity[] = [];
-        snapshot.forEach((docSnap) => {
-          list.push({ id: docSnap.id, ...(docSnap.data() as Omit<ProjectActivity, 'id'>) });
-        });
-        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        setProjectActivities(list);
-      },
-      (error) => console.error('Activity listener error:', error)
+    const unsubActivity = subscribeToCollection<ProjectActivity>(
+      collection(db, COLLECTIONS.PROJECT_ACTIVITY),
+      setProjectActivities,
+      {
+        label: 'Activity',
+        sort: sortByIsoDateDesc((a) => a.createdAt),
+      }
     );
 
     // 8. Remarks Listener
-    const remarksCol = collection(db, COLLECTIONS.REMARKS_HISTORY);
-    const unsubRemarks = onSnapshot(
-      remarksCol,
-      (snapshot) => {
-        const list: RemarksHistory[] = [];
-        snapshot.forEach((docSnap) => {
-          list.push({ id: docSnap.id, ...(docSnap.data() as Omit<RemarksHistory, 'id'>) });
-        });
-        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        setRemarksHistories(list);
-      },
-      (error) => console.error('Remarks listener error:', error)
+    const unsubRemarks = subscribeToCollection<RemarksHistory>(
+      collection(db, COLLECTIONS.REMARKS_HISTORY),
+      setRemarksHistories,
+      {
+        label: 'Remarks',
+        sort: sortByIsoDateDesc((r) => r.createdAt),
+      }
     );
 
     return () => {
@@ -518,7 +411,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       unsubActivity();
       unsubRemarks();
     };
-  }, [userProfile?.uid, userProfile?.role, userProfile?.salespersonId, activeSalespersonId, isApproved]);
+  }, [userProfile?.uid, userProfile?.role, userProfile?.salespersonId, activeSalespersonId, isApproved, isRootAdmin, isSalespersonRole]);
 
   // Derived state: Active/Non-deleted vs Trashed
   // Critical Security: If salesperson, guarantee in memory that no other projects can ever leak
@@ -608,190 +501,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     return salespersons.filter((s) => s.status === 'ACTIVE');
   }, [salespersons]);
 
-  // Automated migration: Deduplicate existing company records and backfill companyId on all projects
-  const [migrationRunning, setMigrationRunning] = useState(false);
-  const [migrationCompleted, setMigrationCompleted] = useState(false);
-
-  useEffect(() => {
-    if (!isAdmin || migrationRunning || migrationCompleted || loading || allProjectsEver.length === 0) return;
-
-    // Check if migration is needed:
-    // 1. Are there duplicate companies (same toCompanyCanonicalKey)?
-    // 2. Are there projects without companyId or unlinked names?
-    const keyMap = new Map<string, string[]>();
-    for (const c of rawCompanies) {
-      const key = toCompanyCanonicalKey(c.companyName) || c.id;
-      const list = keyMap.get(key) || [];
-      list.push(c.id);
-      keyMap.set(key, list);
-    }
-    const hasDuplicateCompanies = Array.from(keyMap.values()).some((ids) => ids.length > 1);
-    const hasUnlinkedProjects = allProjectsEver.some((p) => !p.companyId);
-
-    if (!hasDuplicateCompanies && !hasUnlinkedProjects) {
-      setMigrationCompleted(true);
-      return;
-    }
-
-    const runDeduplication = async () => {
-      setMigrationRunning(true);
-      try {
-        console.log('[Company Deduplication] Starting system-wide canonical company migration...');
-
-        // 1. Group companies by canonical key
-        const groups = new Map<string, CompanyRecord[]>();
-        for (const c of rawCompanies) {
-          const key = toCompanyCanonicalKey(c.companyName) || c.id;
-          const list = groups.get(key) || [];
-          list.push(c);
-          groups.set(key, list);
-        }
-
-        // Map old/duplicate company IDs to the canonical company
-        const duplicateIdToCanonical = new Map<string, CompanyRecord>();
-        const canonicalKeyToCanonical = new Map<string, CompanyRecord>();
-        const companiesToDelete: string[] = [];
-        const companiesToUpdate: { id: string; data: Partial<CompanyRecord> }[] = [];
-
-        for (const [key, group] of groups.entries()) {
-          // Select canonical record: prefer doc with deterministic ID 'comp_' + slug, or oldest createdAt
-          const sorted = [...group].sort((a, b) => {
-            const isADet = a.id === generateCanonicalCompanyId(a.companyName);
-            const isBDet = b.id === generateCanonicalCompanyId(b.companyName);
-            if (isADet && !isBDet) return -1;
-            if (!isADet && isBDet) return 1;
-            return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
-          });
-
-          const canonical = sorted[0];
-          canonicalKeyToCanonical.set(key, canonical);
-
-          // Merge fields from all duplicates into canonical
-          let mergedMobile = canonical.mobile || '';
-          let mergedContact = canonical.contactPerson || '';
-          let mergedEmail = canonical.email || '';
-          let mergedSpId = canonical.defaultSalespersonId || '';
-          let mergedSpName = canonical.defaultSalespersonName || '';
-
-          for (let i = 1; i < sorted.length; i++) {
-            const dup = sorted[i];
-            duplicateIdToCanonical.set(dup.id, canonical);
-            companiesToDelete.push(dup.id);
-
-            if (!mergedMobile && dup.mobile) mergedMobile = dup.mobile;
-            if (!mergedContact && dup.contactPerson) mergedContact = dup.contactPerson;
-            if (!mergedEmail && dup.email) mergedEmail = dup.email;
-            if (!mergedSpId && dup.defaultSalespersonId) {
-              mergedSpId = dup.defaultSalespersonId;
-              mergedSpName = dup.defaultSalespersonName;
-            }
-          }
-
-          // Update canonical record if fields changed
-          const normName = toCompanyCanonicalKey(canonical.companyName);
-          const normMob = normalizeMobileNumber(mergedMobile);
-          const updates: Partial<CompanyRecord> = {
-            normalizedName: normName,
-            normalizedMobile: normMob,
-          };
-          if (mergedMobile !== canonical.mobile) updates.mobile = mergedMobile;
-          if (mergedContact !== canonical.contactPerson) updates.contactPerson = mergedContact;
-          if (mergedEmail !== canonical.email) updates.email = mergedEmail;
-          if (mergedSpId && mergedSpId !== canonical.defaultSalespersonId) {
-            updates.defaultSalespersonId = mergedSpId;
-            updates.defaultSalespersonName = mergedSpName;
-          }
-
-          companiesToUpdate.push({ id: canonical.id, data: updates });
-        }
-
-        // Apply canonical updates
-        for (const cu of companiesToUpdate) {
-          await updateDoc(doc(db, COLLECTIONS.COMPANIES, cu.id), cleanFirestoreData({
-            ...cu.data,
-            updatedAt: new Date().toISOString(),
-          }));
-        }
-
-        // Delete duplicate company docs from Firestore
-        for (const dupId of companiesToDelete) {
-          await deleteDoc(doc(db, COLLECTIONS.COMPANIES, dupId));
-        }
-
-        // 2. Link all projects to canonical companyId and canonical name
-        for (const p of allProjectsEver) {
-          const compName = (p.company || '').trim();
-          const compKey = toCompanyCanonicalKey(compName);
-
-          let targetCanonical: CompanyRecord | undefined = undefined;
-
-          // If project had a companyId that was a duplicate
-          if (p.companyId && duplicateIdToCanonical.has(p.companyId)) {
-            targetCanonical = duplicateIdToCanonical.get(p.companyId);
-          } else if (compKey && canonicalKeyToCanonical.has(compKey)) {
-            targetCanonical = canonicalKeyToCanonical.get(compKey);
-          } else {
-            targetCanonical = findCanonicalCompanyUtil(compName, p.mobile, companies);
-          }
-
-          // If no canonical company exists yet, create one
-          if (!targetCanonical && compName) {
-            const canonicalId = generateCanonicalCompanyId(compName);
-            const now = new Date().toISOString();
-            const newCanonical: CompanyRecord = {
-              id: canonicalId,
-              companyName: toCanonicalDisplayCompanyName(compName),
-              normalizedName: toCompanyCanonicalKey(compName),
-              normalizedMobile: normalizeMobileNumber(p.mobile),
-              defaultSalespersonId: p.salespersonId || (salespersons[0]?.id || ''),
-              defaultSalespersonName: p.salespersonName || (salespersons[0]?.name || ''),
-              mobile: p.mobile ? String(p.mobile).trim() : '',
-              createdAt: now,
-              updatedAt: now,
-            };
-            await setDoc(doc(db, COLLECTIONS.COMPANIES, canonicalId), cleanFirestoreData(newCanonical));
-            canonicalKeyToCanonical.set(compKey, newCanonical);
-            targetCanonical = newCanonical;
-          }
-
-          if (targetCanonical) {
-            const needsUpdate =
-              p.companyId !== targetCanonical.id ||
-              p.company !== targetCanonical.companyName;
-
-            if (needsUpdate) {
-              await updateDoc(doc(db, COLLECTIONS.PROJECTS, p.id), cleanFirestoreData({
-                companyId: targetCanonical.id,
-                company: targetCanonical.companyName,
-                updatedAt: new Date().toISOString(),
-              }));
-            }
-          }
-        }
-
-        // Log administrative action
-        if (companiesToDelete.length > 0) {
-          await logActivity(
-            'system',
-            'UPDATED',
-            `System deduplicated companies: removed ${companiesToDelete.length} redundant company records and linked projects to canonical IDs.`,
-            null,
-            null,
-            'SYSTEM'
-          );
-        }
-
-        console.log('[Company Deduplication] Completed successfully.');
-        setMigrationCompleted(true);
-      } catch (err) {
-        console.error('[Company Deduplication] Error during migration:', err);
-      } finally {
-        setMigrationRunning(false);
-      }
-    };
-
-    runDeduplication();
-  }, [isAdmin, loading, allProjectsEver, rawCompanies, salespersons, migrationRunning, migrationCompleted]);
+  // Note: Never run automatic DB migrations or record deletions on mount without explicit admin approval.
 
   // Operational metrics
   const metrics = useMemo(() => {
@@ -1016,6 +726,9 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     // 1. Search existing canonical company in deduplicated list
     const existing = findCanonicalCompanyUtil(trimmed, incomingPhones.primary || mobile, companies);
     if (existing) {
+      if (!isAdmin) {
+        return existing;
+      }
       const updates: Partial<CompanyRecord> = {};
       if (incomingPhones.all.length > 0) {
         const merged = mergeCompanyPhones(existing.mobile, existing.additionalMobiles, incomingPhones.all);
@@ -1070,6 +783,10 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       createdAt: now,
       updatedAt: now,
     };
+
+    if (!isAdmin) {
+      throw new Error('Unauthorized: Only Administrators can register new CRM company records.');
+    }
 
     try {
       await setDoc(doc(db, COLLECTIONS.COMPANIES, canonicalId), cleanFirestoreData(newCompany));
@@ -1581,6 +1298,9 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
   const addInvoice = async (
     data: Omit<ProjectInvoice, 'id' | 'createdAt' | 'updatedAt' | 'createdBy'>
   ): Promise<ProjectInvoice> => {
+    if (!currentUser || !isAdmin) {
+      throw new Error('Unauthorized: Only Administrators can raise invoices.');
+    }
     const id = `inv_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const now = new Date().toISOString();
 
@@ -1589,10 +1309,14 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       id,
       createdAt: now,
       updatedAt: now,
-      createdBy: currentUser?.uid || '',
+      createdBy: currentUser.uid,
     };
 
-    await setDoc(doc(db, COLLECTIONS.INVOICES, id), cleanFirestoreData(newInv));
+    try {
+      await setDoc(doc(db, COLLECTIONS.INVOICES, id), cleanFirestoreData(newInv));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.INVOICES}/${id}`);
+    }
 
     await logActivity(
       data.projectId,
@@ -1607,24 +1331,38 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
   };
 
   const updateInvoice = async (id: string, updates: Partial<ProjectInvoice>): Promise<void> => {
+    if (!currentUser || !isAdmin) {
+      throw new Error('Unauthorized: Only Administrators can update invoices.');
+    }
     const now = new Date().toISOString();
-    await updateDoc(doc(db, COLLECTIONS.INVOICES, id), cleanFirestoreData({
-      ...updates,
-      updatedAt: now,
-    }));
+    try {
+      await updateDoc(doc(db, COLLECTIONS.INVOICES, id), cleanFirestoreData({
+        ...updates,
+        updatedAt: now,
+      }));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `${COLLECTIONS.INVOICES}/${id}`);
+    }
   };
 
   const deleteInvoice = async (id: string): Promise<void> => {
-    if (!isAdmin) {
+    if (!currentUser || !isAdmin) {
       throw new Error('Unauthorized: Only Administrators can delete invoices.');
     }
-    await deleteDoc(doc(db, COLLECTIONS.INVOICES, id));
+    try {
+      await deleteDoc(doc(db, COLLECTIONS.INVOICES, id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.INVOICES}/${id}`);
+    }
   };
 
   // MODULE 2: Payment Receipts Methods
   const addPaymentReceipt = async (
     data: Omit<PaymentReceipt, 'id' | 'createdAt' | 'createdBy'>
   ): Promise<PaymentReceipt> => {
+    if (!currentUser || !isAdmin) {
+      throw new Error('Unauthorized: Only Administrators can record payment receipts.');
+    }
     const id = `pmt_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const now = new Date().toISOString();
 
@@ -1641,14 +1379,18 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       installmentMonth: data.installmentMonth ? String(data.installmentMonth).trim() : '',
       remarks: data.remarks ? String(data.remarks).trim() : '',
       createdAt: now,
-      createdBy: currentUser?.uid || '',
+      createdBy: currentUser.uid,
     };
 
     if (data.invoiceId) paymentPayload.invoiceId = data.invoiceId;
     if (data.invoiceNumber) paymentPayload.invoiceNumber = data.invoiceNumber;
 
     const cleanedPayment = cleanFirestoreData(paymentPayload) as PaymentReceipt;
-    await setDoc(doc(db, COLLECTIONS.PAYMENTS, id), cleanedPayment);
+    try {
+      await setDoc(doc(db, COLLECTIONS.PAYMENTS, id), cleanedPayment);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.PAYMENTS}/${id}`);
+    }
 
     // Sync project paymentStatus automatically using comprehensive financials
     const prj = allProjectsEver.find((p) => p.id === data.projectId);
@@ -1683,24 +1425,17 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
   };
 
   const deletePaymentReceipt = async (id: string): Promise<void> => {
-    // Allow users to delete wrongly added payments so mistakes can be corrected immediately
-    const canDelete =
-      isAdmin ||
-      !currentUser ||
-      userProfile?.role === 'ADMIN' ||
-      userProfile?.role === 'STAFF' ||
-      userProfile?.approvalStatus === 'APPROVED';
-
-    if (!canDelete) {
-      throw new Error('Unauthorized: You must be an approved user or administrator to delete payment records.');
+    if (!currentUser || !isAdmin) {
+      throw new Error('Unauthorized: Only Administrators can delete payment records.');
     }
 
     const target = payments.find((p) => p.id === id);
 
-    // Optimistic local state update for instantaneous UI responsiveness
-    setPayments((prev) => prev.filter((p) => p.id !== id));
-
-    await deleteDoc(doc(db, COLLECTIONS.PAYMENTS, id));
+    try {
+      await deleteDoc(doc(db, COLLECTIONS.PAYMENTS, id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.PAYMENTS}/${id}`);
+    }
 
     // Re-evaluate payment status if target project exists
     if (target) {
@@ -1711,13 +1446,16 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         const fin = calculateProjectFinancials(prj, invoices, remaining);
         const newStatus: PaymentStatus = fin.paymentStatus;
 
-        updateDoc(doc(db, COLLECTIONS.PROJECTS, target.projectId), cleanFirestoreData({
-          paymentStatus: newStatus,
-          updatedAt: now,
-        })).catch(console.error);
+        try {
+          await updateDoc(doc(db, COLLECTIONS.PROJECTS, target.projectId), cleanFirestoreData({
+            paymentStatus: newStatus,
+            updatedAt: now,
+          }));
+        } catch (error) {
+          console.error('Failed to sync project paymentStatus after payment deletion:', error);
+        }
 
-        // Audit log in activity
-        logActivity(
+        await logActivity(
           target.projectId,
           'PAYMENT_CHANGE',
           `Deleted payment receipt: AED ${Number(target.paymentReceivedAmount).toLocaleString()} (${target.paymentMethod}${target.paymentReference ? `, Ref: ${target.paymentReference}` : ''})`,
@@ -1930,13 +1668,20 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
 
     let canonicalComp: CompanyRecord | undefined = undefined;
     if (companyNameTrimmed) {
-      canonicalComp = await getOrCreateCanonicalCompany(
-        companyNameTrimmed,
-        data.mobile,
-        salespersonId,
-        salespersonName
-      );
-      if (!salespersonId && canonicalComp.defaultSalespersonId) {
+      const existingComp = findCanonicalCompanyUtil(companyNameTrimmed, data.mobile, companies);
+      if (existingComp) {
+        canonicalComp = isAdmin
+          ? await getOrCreateCanonicalCompany(companyNameTrimmed, data.mobile, salespersonId, salespersonName)
+          : existingComp;
+      } else if (isAdmin) {
+        canonicalComp = await getOrCreateCanonicalCompany(
+          companyNameTrimmed,
+          data.mobile,
+          salespersonId,
+          salespersonName
+        );
+      }
+      if (!salespersonId && canonicalComp?.defaultSalespersonId) {
         salespersonId = canonicalComp.defaultSalespersonId;
         salespersonName = canonicalComp.defaultSalespersonName;
         assignmentType = 'AUTO_ASSIGNED';
@@ -2022,14 +1767,23 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     // Ensure project is linked to canonical company
     const compNameToLink = (updates.company || existing.company || '').trim();
     if (compNameToLink) {
-      const canonicalComp = await getOrCreateCanonicalCompany(
+      const existingComp = findCanonicalCompanyUtil(
         compNameToLink,
         updates.mobile || existing.mobile,
-        updates.salespersonId || existing.salespersonId,
-        updates.salespersonName || existing.salespersonName
+        companies
       );
-      finalUpdates.company = canonicalComp.companyName;
-      finalUpdates.companyId = canonicalComp.id;
+      const canonicalComp = isAdmin
+        ? await getOrCreateCanonicalCompany(
+            compNameToLink,
+            updates.mobile || existing.mobile,
+            updates.salespersonId || existing.salespersonId,
+            updates.salespersonName || existing.salespersonName
+          )
+        : existingComp;
+      if (canonicalComp) {
+        finalUpdates.company = canonicalComp.companyName;
+        finalUpdates.companyId = canonicalComp.id;
+      }
     }
 
     // Track salesperson assignment change
@@ -2208,12 +1962,17 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     const targetMobile = overrides?.mobile || sourceProject.mobile;
     let canonicalComp: CompanyRecord | undefined = undefined;
     if (targetCompName) {
-      canonicalComp = await getOrCreateCanonicalCompany(
-        targetCompName,
-        targetMobile,
-        overrides?.salespersonId || sourceProject.salespersonId,
-        overrides?.salespersonName || sourceProject.salespersonName
-      );
+      const existingComp = findCanonicalCompanyUtil(targetCompName, targetMobile, companies);
+      if (isAdmin) {
+        canonicalComp = await getOrCreateCanonicalCompany(
+          targetCompName,
+          targetMobile,
+          overrides?.salespersonId || sourceProject.salespersonId,
+          overrides?.salespersonName || sourceProject.salespersonName
+        );
+      } else {
+        canonicalComp = existingComp;
+      }
     }
 
     const newProject: Project = {
@@ -2584,12 +2343,17 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     projectsToImport: Array<Partial<Project>>,
     skipDuplicates: boolean
   ): Promise<{ imported: number; skipped: number; errors: string[] }> => {
+    if (!currentUser || !isAdmin) {
+      throw new Error('Unauthorized: Only Administrators can bulk import projects.');
+    }
+
     let imported = 0;
     let skipped = 0;
     const errors: string[] = [];
 
-    // Working list of projects for sequential code generation
-    let currentPool = [...allProjectsEver];
+    // Working lists for sequential code generation & auto-created salespersons (do not mutate React state)
+    const currentPool = [...allProjectsEver];
+    const spPool = [...salespersons];
 
     for (let i = 0; i < projectsToImport.length; i++) {
       const raw = projectsToImport[i];
@@ -2637,7 +2401,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
 
         // Match salesperson by name or id if specified in imported file
         if (spName) {
-          let matchedSp = salespersons.find(
+          let matchedSp = spPool.find(
             (s) =>
               s.name.trim().toLowerCase() === spName.toLowerCase() ||
               s.id === spId ||
@@ -2646,7 +2410,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
 
           // If a new salesperson name was entered in Excel that doesn't exist yet, auto-create in master
           if (!matchedSp && spName.length > 1) {
-            const newSpId = `sp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+            const newSpId = `sp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}_${i}`;
             const newSp: Salesperson = {
               id: newSpId,
               name: spName,
@@ -2656,8 +2420,8 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
               createdAt: now,
               updatedAt: now,
             };
-            setDoc(doc(db, COLLECTIONS.SALESPERSONS, newSpId), cleanFirestoreData(newSp)).catch(console.error);
-            salespersons.push(newSp);
+            await setDoc(doc(db, COLLECTIONS.SALESPERSONS, newSpId), cleanFirestoreData(newSp));
+            spPool.push(newSp);
             matchedSp = newSp;
           }
 
@@ -2772,6 +2536,9 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
   };
 
   const seedSalespersonDemoData = async (): Promise<void> => {
+    if (!currentUser || !isAdmin) {
+      throw new Error('Unauthorized: Only Administrators can seed demonstration data.');
+    }
     const today = new Date();
     const subtractDays = (days: number) => {
       const d = new Date(today);
@@ -3113,6 +2880,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         commercialMetrics,
 
         loading,
+        listenerError,
         metrics,
         isCodeAvailable,
         findProjectByCode,

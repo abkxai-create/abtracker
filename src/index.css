@@ -60,6 +60,12 @@
     background: #94A3B8;
   }
 
+  /* Accessibility: Clear keyboard focus ring */
+  :focus-visible {
+    outline: 2px solid #2563EB;
+    outline-offset: 2px;
+  }
+
   /* Accessibility: Respect prefers-reduced-motion */
   @media (prefers-reduced-motion: reduce) {
     *, ::before, ::after {

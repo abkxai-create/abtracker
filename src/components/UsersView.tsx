@@ -44,6 +44,10 @@ export const UsersView: React.FC = () => {
   const [processingUid, setProcessingUid] = useState<string | null>(null);
   const [removingUser, setRemovingUser] = useState<UserProfile | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [pendingSelfRoleChange, setPendingSelfRoleChange] = useState<{
+    user: UserProfile;
+    newRole: UserRole;
+  } | null>(null);
 
   // Per-pending-user role & salesperson selection drafts in the queue
   const [pendingRoleDrafts, setPendingRoleDrafts] = useState<Record<string, UserRole>>({});
@@ -71,14 +75,7 @@ export const UsersView: React.FC = () => {
     return true;
   });
 
-  const handleRoleChange = async (user: UserProfile, newRole: UserRole) => {
-    if (user.uid === currentUser?.uid && newRole !== 'ADMIN') {
-      const confirmSelf = window.confirm(
-        'Warning: You are changing your own role from Administrator. You will lose access to system settings. Do you wish to continue?'
-      );
-      if (!confirmSelf) return;
-    }
-
+  const executeRoleChange = async (user: UserProfile, newRole: UserRole) => {
     setProcessingUid(user.uid);
     setActionError(null);
     setSuccessMessage(null);
@@ -91,6 +88,15 @@ export const UsersView: React.FC = () => {
     } finally {
       setProcessingUid(null);
     }
+  };
+
+  const handleRoleChange = async (user: UserProfile, newRole: UserRole) => {
+    if (user.uid === currentUser?.uid && newRole !== 'ADMIN') {
+      setPendingSelfRoleChange({ user, newRole });
+      return;
+    }
+
+    await executeRoleChange(user, newRole);
   };
 
   const handleSalespersonLinkChange = async (user: UserProfile, selectedSpId: string) => {
@@ -815,6 +821,62 @@ export const UsersView: React.FC = () => {
                     <span>Confirm Remove</span>
                   </>
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Self Role Downgrade Confirmation Modal */}
+      {pendingSelfRoleChange && (
+        <div className="fixed inset-0 z-50 bg-[#0B1526]/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="self-role-change-title"
+            className="bg-white rounded-2xl shadow-xl border border-[#E4E7EC] max-w-md w-full p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-amber-50 border border-amber-200 rounded-xl">
+                  <AlertTriangle className="w-5 h-5 text-amber-600" aria-hidden="true" />
+                </div>
+                <h3 id="self-role-change-title" className="font-semibold text-[#172033] text-base">
+                  Confirm Own Role Change
+                </h3>
+              </div>
+              <button
+                type="button"
+                aria-label="Close confirmation dialog"
+                onClick={() => setPendingSelfRoleChange(null)}
+                className="text-[#667085] hover:text-[#172033] p-1 rounded-lg transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[#475467] leading-relaxed font-normal">
+              You are changing your own role from <strong className="font-semibold text-[#172033]">ADMIN</strong> to{' '}
+              <strong className="font-semibold text-[#172033]">{pendingSelfRoleChange.newRole}</strong>. You may lose access to System Settings and user approvals. Do you wish to continue?
+            </p>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-[#E4E7EC]">
+              <button
+                type="button"
+                onClick={() => setPendingSelfRoleChange(null)}
+                className="px-4 py-2 bg-white border border-[#D0D5DD] hover:bg-[#F2F4F7] text-[#344054] font-medium rounded-lg text-xs sm:text-sm cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const pending = pendingSelfRoleChange;
+                  setPendingSelfRoleChange(null);
+                  await executeRoleChange(pending.user, pending.newRole);
+                }}
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-medium rounded-lg text-xs sm:text-sm transition cursor-pointer shadow-xs"
+              >
+                Change My Role
               </button>
             </div>
           </div>

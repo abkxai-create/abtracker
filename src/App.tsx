@@ -1,16 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, MotionConfig } from 'motion/react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ProjectProvider, useProjects } from './context/ProjectContext';
 import { NavigationTab, Project } from './types';
 import { AuthScreen } from './components/AuthScreen';
 import { Sidebar } from './components/Sidebar';
 import { Navbar } from './components/Navbar';
-import { ProjectsView } from './components/ProjectsView';
-import { PaymentsCollectionsView } from './components/PaymentsCollectionsView';
-import { CompaniesView } from './components/CompaniesView';
-import { AdministrationView, SettingsSubTab } from './components/AdministrationView';
-import { SalespersonDashboard } from './components/SalespersonDashboard';
+import { WorkspacePages } from './components/WorkspacePages';
 import { ProjectDrawer } from './components/ProjectDrawer';
 import { CreateProjectModal } from './components/CreateProjectModal';
 import { ProjectDetailsModal } from './components/ProjectDetailsModal';
@@ -33,6 +29,7 @@ const AppContent: React.FC = () => {
     projects,
     allProjectsEver,
     companies,
+    listenerError,
     addProject,
     copyProject,
     softDeleteProject,
@@ -150,7 +147,7 @@ const AppContent: React.FC = () => {
 
   // Handler: Add New Project via Unified Modal (same style as Edit & Project Detail)
   const handleOpenAddModal = (companyName?: string) => {
-    setPrefilledCompany(companyName || null);
+    setPrefilledCompany(typeof companyName === 'string' && companyName.trim() ? companyName : null);
     setCreateModalOpen(true);
   };
 
@@ -338,15 +335,6 @@ const AppContent: React.FC = () => {
     }
   };
 
-  // Helper for initial settings subtab
-  const getSettingsSubTab = (): SettingsSubTab => {
-    if (currentTab === 'companies' || currentTab === 'sales_customers') return 'companies';
-    if (currentTab === 'trash') return 'trash';
-    if (currentTab === 'recent_activity') return 'activity';
-    if (currentTab === 'users') return 'users';
-    return 'companies';
-  };
-
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex text-[#0F172A] antialiased">
       {/* Primary Navigation Sidebar */}
@@ -397,6 +385,16 @@ const AppContent: React.FC = () => {
         />
 
         <main className="flex-1 p-3 sm:p-5 lg:p-6 max-w-[1600px] w-full mx-auto space-y-5">
+          {listenerError && (
+            <div
+              role="alert"
+              className="p-3.5 bg-[#FEF2F2] border border-[#FCA5A5] text-[#B91C1C] rounded-xl flex items-start gap-2.5 text-xs font-medium shadow-xs"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#DC2626]" aria-hidden="true" />
+              <span>{listenerError}</span>
+            </div>
+          )}
+
           {/* Empty database quick-start banner */}
           {isAdmin && allProjectsEver.length === 0 && companies.length === 0 && (
             <div className="p-4 bg-[#0F172A] text-white rounded-xl shadow-md border border-[#1E293B] flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -440,78 +438,21 @@ const AppContent: React.FC = () => {
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
               className="w-full space-y-5"
             >
-              {/* DEDICATED SALESPERSON UNIFIED DASHBOARD */}
-              {isSalesperson ? (
-                <SalespersonDashboard
-                  onViewProject={handleOpenDetails}
-                  onEditProject={handleOpenEditModal}
-                  onOpenAddModal={handleOpenAddModal}
-                />
-              ) : (
-                <>
-                  {/* HUB 1: PROJECTS (Operational fleet, running, due soon, overdue, returned) */}
-                  {(currentTab === 'projects' ||
-                    currentTab === 'dashboard' ||
-                    currentTab === 'all_projects' ||
-                    currentTab === 'returned' ||
-                    currentTab === 'returned_projects') && (
-                    <ProjectsView
-                      onViewProject={handleOpenDetails}
-                      onEditProject={handleOpenEditModal}
-                      onCopyProject={handleOpenCopyModal}
-                      onDeleteProject={(p) => setDeletingProject(p)}
-                      onAddFollowup={handleQuickFollowup}
-                      onOpenAddModal={handleOpenAddModal}
-                      onOpenImport={() => setImportModalOpen(true)}
-                      initialFilterTab={
-                        currentTab === 'returned' || currentTab === 'returned_projects'
-                          ? 'RETURNED'
-                          : 'ALL'
-                      }
-                    />
-                  )}
-
-                  {/* HUB 2: COLLECTIONS & RECEIVABLES */}
-                  {(currentTab === 'collections' ||
-                    currentTab === 'payments_collections' ||
-                    currentTab === 'payment_followup') && (
-                    <PaymentsCollectionsView
-                      onViewProject={handleOpenDetails}
-                      onEditProject={handleOpenEditModal}
-                    />
-                  )}
-
-                  {/* HUB 3: COMPANIES & CLIENT ACCOUNTS */}
-                  {currentTab === 'companies' && (
-                    <CompaniesView
-                      onViewProject={handleOpenDetails}
-                      onEditProject={handleOpenEditModal}
-                      onOpenAddModal={handleOpenAddModal}
-                      onOpenCompanyImport={() => setCompanyImportModalOpen(true)}
-                      onOpenDataReset={() => setDataResetModalOpen(true)}
-                      initialSelectedCompanyId={selectedCompanyId}
-                      onClearInitialCompany={() => setSelectedCompanyId(null)}
-                    />
-                  )}
-
-                  {/* HUB 4: SETTINGS & CRM (Companies CRM, Sales Reps, Users, Audit Trail, Trash) */}
-                  {(currentTab === 'administration' ||
-                    currentTab === 'settings' ||
-                    currentTab === 'sales_customers' ||
-                    currentTab === 'trash' ||
-                    currentTab === 'users' ||
-                    currentTab === 'recent_activity') && (
-                    <AdministrationView
-                      onViewProject={handleOpenDetails}
-                      onEditProject={handleOpenEditModal}
-                      onCopyProject={handleOpenCopyModal}
-                      onOpenCompanyImport={() => setCompanyImportModalOpen(true)}
-                      onOpenDataReset={() => setDataResetModalOpen(true)}
-                      initialSubTab={getSettingsSubTab()}
-                    />
-                  )}
-                </>
-              )}
+              <WorkspacePages
+                currentTab={currentTab}
+                isSalesperson={isSalesperson}
+                selectedCompanyId={selectedCompanyId}
+                onClearSelectedCompany={() => setSelectedCompanyId(null)}
+                onViewProject={handleOpenDetails}
+                onEditProject={handleOpenEditModal}
+                onCopyProject={handleOpenCopyModal}
+                onDeleteProject={(p) => setDeletingProject(p)}
+                onAddFollowup={handleQuickFollowup}
+                onOpenAddModal={handleOpenAddModal}
+                onOpenProjectImport={() => setImportModalOpen(true)}
+                onOpenCompanyImport={() => setCompanyImportModalOpen(true)}
+                onOpenDataReset={() => setDataResetModalOpen(true)}
+              />
             </motion.div>
           </AnimatePresence>
         </main>
@@ -634,6 +575,9 @@ const AppContent: React.FC = () => {
               className="fixed inset-0 bg-[#0B1526]/60 backdrop-blur-xs"
             />
             <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="delete-project-dialog-title"
               initial={{ opacity: 0, scale: 0.96, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
@@ -642,14 +586,16 @@ const AppContent: React.FC = () => {
             >
               <div className="flex items-center justify-between text-[#DC2626]">
                 <div className="flex items-center gap-2">
-                  <AlertTriangle className="w-5 h-5 text-[#DC2626]" />
-                  <h3 className="font-semibold text-[#0F172A] text-base">Move Project to Trash</h3>
+                  <AlertTriangle className="w-5 h-5 text-[#DC2626]" aria-hidden="true" />
+                  <h3 id="delete-project-dialog-title" className="font-semibold text-[#0F172A] text-base">Move Project to Trash</h3>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setDeletingProject(null)}
-                  className="text-[#64748B] hover:text-[#0F172A] p-1 rounded-lg transition"
+                  aria-label="Close dialog"
+                  className="text-[#64748B] hover:text-[#0F172A] p-1 rounded-lg transition cursor-pointer"
                 >
-                  <X className="w-5 h-5" />
+                  <X className="w-5 h-5" aria-hidden="true" />
                 </button>
               </div>
 
@@ -703,6 +649,9 @@ const AppContent: React.FC = () => {
               className="fixed inset-0 bg-[#0B1526]/60 backdrop-blur-xs"
             />
             <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="quick-followup-dialog-title"
               initial={{ opacity: 0, scale: 0.96, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
@@ -711,16 +660,18 @@ const AppContent: React.FC = () => {
             >
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="font-semibold text-[#0F172A] text-base">Record Payment Follow-Up</h3>
+                  <h3 id="quick-followup-dialog-title" className="font-semibold text-[#0F172A] text-base">Record Payment Follow-Up</h3>
                   <p className="text-xs text-[#64748B] font-normal">
                     <span className="font-mono text-[#2563EB] font-medium">{quickFollowupProject.projectCode}</span> — {quickFollowupProject.company}
                   </p>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setQuickFollowupProject(null)}
-                  className="text-[#64748B] hover:text-[#0F172A] p-1 rounded-lg transition"
+                  aria-label="Close dialog"
+                  className="text-[#64748B] hover:text-[#0F172A] p-1 rounded-lg transition cursor-pointer"
                 >
-                  <X className="w-5 h-5" />
+                  <X className="w-5 h-5" aria-hidden="true" />
                 </button>
               </div>
 
@@ -790,6 +741,8 @@ const AppContent: React.FC = () => {
             className="fixed bottom-5 right-5 z-50 pointer-events-auto"
           >
             <div
+              role="status"
+              aria-live="polite"
               className={`flex items-center gap-3 px-4 py-3 rounded-xl shadow-xl text-xs font-semibold border ${
                 toastNotice.type === 'success'
                   ? 'bg-[#15803D] text-white border-[#166534]'
@@ -800,9 +753,10 @@ const AppContent: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setToastNotice(null)}
+                aria-label="Dismiss notification"
                 className="text-white/80 hover:text-white p-0.5 rounded cursor-pointer transition-colors"
               >
-                <X className="w-4 h-4" />
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
           </motion.div>
@@ -814,10 +768,12 @@ const AppContent: React.FC = () => {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <ProjectProvider>
-        <AppContent />
-      </ProjectProvider>
-    </AuthProvider>
+    <MotionConfig reducedMotion="user">
+      <AuthProvider>
+        <ProjectProvider>
+          <AppContent />
+        </ProjectProvider>
+      </AuthProvider>
+    </MotionConfig>
   );
 }

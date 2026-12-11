@@ -151,23 +151,27 @@ export const Navbar: React.FC<NavbarProps> = ({
       <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
         {/* Mobile Toggle Button */}
         <button
+          type="button"
           onClick={onOpenMobileSidebar}
+          aria-label="Open navigation menu"
           className="p-2 text-[#475467] hover:text-[#172033] hover:bg-[#F2F4F7] rounded-lg md:hidden cursor-pointer transition-colors"
           title="Open Menu"
         >
-          <Menu className="w-5 h-5" />
+          <Menu className="w-5 h-5" aria-hidden="true" />
         </button>
 
         {/* Desktop Sidebar Collapse Toggle Button */}
         <button
+          type="button"
           onClick={onToggleSidebarCollapse}
+          aria-label={isSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           title={isSidebarCollapsed ? 'Expand sidebar (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)'}
           className="hidden md:flex items-center justify-center w-8 h-8 text-[#475467] hover:text-[#172033] bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg transition-all cursor-pointer shadow-2xs hover:border-[#CBD5E1]"
         >
           {isSidebarCollapsed ? (
-            <PanelLeft className="w-4 h-4 text-[#2563EB]" />
+            <PanelLeft className="w-4 h-4 text-[#2563EB]" aria-hidden="true" />
           ) : (
-            <PanelLeftClose className="w-4 h-4 text-[#475467]" />
+            <PanelLeftClose className="w-4 h-4 text-[#475467]" aria-hidden="true" />
           )}
         </button>
 
@@ -217,21 +221,23 @@ export const Navbar: React.FC<NavbarProps> = ({
           <>
             {(currentTab === 'projects' || currentTab === 'all_projects') && (
               <button
+                type="button"
                 onClick={onOpenImportModal}
                 className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#344054] hover:text-[#0F172A] bg-white hover:bg-[#F8FAFC] border border-[#D0D5DD] hover:border-[#98A2B3] rounded-lg shadow-2xs transition-all cursor-pointer active:scale-95"
                 title="Import Projects from Excel or CSV"
               >
-                <Download className="w-3.5 h-3.5 rotate-180 text-[#667085]" />
+                <Download className="w-3.5 h-3.5 rotate-180 text-[#667085]" aria-hidden="true" />
                 <span>Import Data</span>
               </button>
             )}
 
             {/* Prominent, Bold Primary Button */}
             <button
-              onClick={onOpenAddModal}
+              type="button"
+              onClick={() => onOpenAddModal()}
               className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 bg-[#2563EB] hover:bg-[#1D4ED8] active:bg-[#1E40AF] text-white text-xs font-bold rounded-lg shadow-xs hover:shadow-md hover:shadow-blue-500/20 transition-all cursor-pointer active:scale-95 group"
             >
-              <Plus className="w-4 h-4 text-white group-hover:rotate-90 transition-transform duration-200" />
+              <Plus className="w-4 h-4 text-white group-hover:rotate-90 transition-transform duration-200" aria-hidden="true" />
               <span>New Project</span>
             </button>
           </>
@@ -239,16 +245,18 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {/* Admin Preview Mode Indicator */}
         {isAdmin && previewSalespersonId && (
-          <div className="flex items-center gap-1.5 px-2.5 py-1 bg-amber-50 text-amber-900 border border-amber-300 rounded-lg text-xs font-semibold shadow-2xs animate-pulse">
-            <Eye className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+          <div className="flex items-center gap-1.5 px-2.5 py-1 bg-amber-50 text-amber-900 border border-amber-300 rounded-lg text-xs font-semibold shadow-2xs">
+            <Eye className="w-3.5 h-3.5 text-amber-700 shrink-0" aria-hidden="true" />
             <span className="hidden sm:inline">Preview:</span>
             <span className="truncate max-w-[120px]">{previewSalespersonName || 'Salesperson'}</span>
             <button
+              type="button"
               onClick={() => setPreviewSalesperson(null)}
+              aria-label="Exit salesperson preview"
               title="Exit Preview (View All Projects)"
-              className="ml-1 p-0.5 hover:bg-amber-200 text-amber-800 rounded transition cursor-pointer"
+              className="ml-1 p-0.5 hover:bg-amber-200 text-amber-900 rounded transition cursor-pointer"
             >
-              <EyeOff className="w-3.5 h-3.5" />
+              <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           </div>
         )}
@@ -310,11 +318,13 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           {/* Sign Out Button */}
           <button
+            type="button"
             onClick={() => logout()}
+            aria-label="Sign out of AB TRACKER"
             title="Sign Out of AB TRACKER"
-            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer ml-1"
+            className="p-1.5 text-slate-600 hover:text-rose-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer ml-1"
           >
-            <LogOut className="w-4 h-4" />
+            <LogOut className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
       </div>

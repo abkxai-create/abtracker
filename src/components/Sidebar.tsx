@@ -155,7 +155,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span className="font-semibold text-xs text-white tracking-tight block truncate">
                     AB TRACKER
                   </span>
-                  <span className="text-[10px] text-[#8993A4] font-medium tracking-wide block truncate">
+                  <span className="text-[10px] text-[#B0BAC9] font-medium tracking-wide block truncate">
                     Scaffold Logistics
                   </span>
                 </motion.div>
@@ -166,29 +166,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {/* Desktop Collapse / Expand Toggle Button */}
           <div className="flex items-center gap-1 shrink-0">
             <button
+              type="button"
               onClick={onToggleCollapse}
+              aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
               title={isCollapsed ? 'Expand sidebar (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)'}
-              className="hidden md:flex p-1.5 text-[#8993A4] hover:text-white hover:bg-[#1F365D] rounded-lg transition-colors cursor-pointer"
+              className="hidden md:flex p-1.5 text-[#B0BAC9] hover:text-white hover:bg-[#1F365D] rounded-lg transition-colors cursor-pointer"
             >
               {isCollapsed ? (
-                <PanelLeft className="w-4 h-4 text-[#3B82F6]" />
+                <PanelLeft className="w-4 h-4 text-[#60A5FA]" aria-hidden="true" />
               ) : (
-                <PanelLeftClose className="w-4 h-4 text-[#8993A4]" />
+                <PanelLeftClose className="w-4 h-4 text-[#B0BAC9]" aria-hidden="true" />
               )}
             </button>
 
             {/* Mobile Close Button */}
             <button
+              type="button"
               onClick={onCloseMobile}
-              className="p-1.5 text-[#8993A4] hover:text-white rounded-lg md:hidden cursor-pointer"
+              aria-label="Close navigation menu"
+              className="p-1.5 text-[#B0BAC9] hover:text-white rounded-lg md:hidden cursor-pointer"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
         </div>
 
         {/* Navigation Links */}
-        <nav className="flex-1 px-2 py-3 space-y-1 overflow-y-auto overflow-x-hidden">
+        <nav aria-label="Primary navigation" className="flex-1 px-2 py-3 space-y-1 overflow-y-auto overflow-x-hidden">
           {navItems.map((item) => {
             if (item.adminOnly && !isAdmin) return null;
 
@@ -198,17 +202,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
             return (
               <button
                 key={item.id}
+                type="button"
                 onClick={() => {
                   onSelectTab(item.id);
                   onCloseMobile();
                 }}
+                aria-current={isActive ? 'page' : undefined}
+                aria-label={item.label}
                 title={isCollapsed ? item.label : undefined}
                 className={`w-full group relative flex items-center rounded-lg text-xs font-medium cursor-pointer transition-colors duration-150 ${
                   isCollapsed ? 'justify-center p-2' : 'justify-between px-3 py-2.5'
                 } ${
                   isActive
                     ? 'text-white'
-                    : 'text-[#94A3B8] hover:text-white hover:bg-[#1F365D]/60'
+                    : 'text-[#CBD5E1] hover:text-white hover:bg-[#1F365D]/60'
                 }`}
               >
                 {/* Sliding active indicator using layoutId */}
@@ -331,11 +338,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
 
             <button
+              type="button"
               onClick={() => logout()}
+              aria-label="Sign out"
               title="Sign Out"
-              className="p-1.5 text-[#8993A4] hover:text-[#DC2626] hover:bg-[#1F365D] rounded-lg transition-colors shrink-0 cursor-pointer"
+              className="p-1.5 text-[#B0BAC9] hover:text-[#FCA5A5] hover:bg-[#1F365D] rounded-lg transition-colors shrink-0 cursor-pointer"
             >
-              <LogOut className="w-3.5 h-3.5" />
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           </div>
         </div>

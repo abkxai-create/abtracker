@@ -1,8 +1,9 @@
-import React, { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState, ReactNode, useCallback } from 'react';
 import {
   User as FirebaseUser,
   onAuthStateChanged,
   signInWithPopup,
+  getRedirectResult,
   signOut,
 } from 'firebase/auth';
 import {
@@ -14,13 +15,50 @@ import {
   collection,
   onSnapshot,
 } from 'firebase/firestore';
-import { auth, googleProvider, db, COLLECTIONS, testConnection } from '../firebase';
+import {
+  auth,
+  googleProvider,
+  db,
+  COLLECTIONS,
+  testConnection,
+  handleFirestoreError,
+  OperationType,
+} from '../firebase';
 import { UserProfile, UserRole, UserApprovalStatus } from '../types';
+import {
+  FormattedAuthError,
+  formatFirebaseAuthError,
+  getCurrentHostname,
+} from '../utils/authErrors';
+
+const ROOT_ADMIN_EMAIL = 'abkxai@gmail.com';
+
+export interface AuthUserIdentity {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+}
+
+const toAuthUserIdentity = (fbUser: FirebaseUser | null): AuthUserIdentity | null => {
+  if (!fbUser) return null;
+  return {
+    uid: fbUser.uid,
+    email: fbUser.email ?? null,
+    displayName: fbUser.displayName ?? null,
+    photoURL: fbUser.photoURL ?? null,
+  };
+};
 
 interface AuthContextType {
-  currentUser: FirebaseUser | null;
+  currentUser: AuthUserIdentity | null;
   userProfile: UserProfile | null;
   loading: boolean;
+  signingIn: boolean;
+  profileLoading: boolean;
+  authError: FormattedAuthError | null;
+  profileError: FormattedAuthError | null;
+  clearAuthError: () => void;
   loginWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -44,18 +82,135 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
+  const [currentUser, setCurrentUser] = useState<AuthUserIdentity | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [signingIn, setSigningIn] = useState<boolean>(false);
+  const [profileLoading, setProfileLoading] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<FormattedAuthError | null>(null);
+  const [profileError, setProfileError] = useState<FormattedAuthError | null>(null);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
 
   // Admin preview switcher for testing salesperson view
   const [previewSalespersonId, setPreviewSalespersonId] = useState<string | null>(null);
   const [previewSalespersonName, setPreviewSalespersonName] = useState<string | null>(null);
 
-  // Test connection on mount
+  const activeUidRef = useRef<string | null>(null);
+  const inFlightProfileLoadRef = useRef<Map<string, Promise<UserProfile>>>(new Map());
+
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
+  }, []);
+
+  // Load or create user profile from Firestore upon Google sign-in (deduped per UID)
+  const loadOrCreateUserProfile = useCallback(async (fbUser: AuthUserIdentity): Promise<UserProfile> => {
+    const existingPromise = inFlightProfileLoadRef.current.get(fbUser.uid);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    const promise = (async (): Promise<UserProfile> => {
+      const userDocRef = doc(db, COLLECTIONS.USERS, fbUser.uid);
+      const userSnapshot = await getDoc(userDocRef);
+
+      const now = new Date().toISOString();
+      const cleanEmail = (fbUser.email || '').toLowerCase().trim();
+      const isRootAdmin = cleanEmail === ROOT_ADMIN_EMAIL;
+
+      if (userSnapshot.exists()) {
+        const existingData = userSnapshot.data() as UserProfile;
+
+        const effectiveRole: UserRole = isRootAdmin ? 'ADMIN' : (existingData.role || 'SALESPERSON');
+        const effectiveStatus: UserApprovalStatus = isRootAdmin
+          ? 'APPROVED'
+          : (existingData.approvalStatus || 'PENDING');
+
+        const updatedData: UserProfile = {
+          ...existingData,
+          name: existingData.name || fbUser.displayName || fbUser.email?.split('@')[0] || 'User',
+          email: fbUser.email || existingData.email || '',
+          photoURL: fbUser.photoURL || existingData.photoURL || '',
+          role: effectiveRole,
+          approvalStatus: effectiveStatus,
+          isFirstUser: isRootAdmin ? true : (existingData.isFirstUser ?? false),
+          updatedAt: now,
+        };
+
+        const needsRootAdminSync =
+          isRootAdmin &&
+          (existingData.role !== 'ADMIN' ||
+            existingData.approvalStatus !== 'APPROVED' ||
+            existingData.isFirstUser !== true);
+
+        const needsBasicSync =
+          existingData.photoURL !== updatedData.photoURL ||
+          existingData.email !== updatedData.email ||
+          !existingData.name;
+
+        if (needsRootAdminSync) {
+          await updateDoc(userDocRef, {
+            photoURL: updatedData.photoURL,
+            email: updatedData.email,
+            name: updatedData.name,
+            role: 'ADMIN',
+            approvalStatus: 'APPROVED',
+            isFirstUser: true,
+            updatedAt: now,
+          });
+        } else if (needsBasicSync) {
+          // Only update safe profile metadata fields so Firestore rules on role/approvalStatus/isFirstUser are preserved
+          updateDoc(userDocRef, {
+            photoURL: updatedData.photoURL,
+            email: updatedData.email,
+            name: updatedData.name,
+            updatedAt: now,
+          }).catch((err) => {
+            console.warn('Non-blocking profile metadata sync notice:', err);
+          });
+        }
+
+        if (activeUidRef.current === fbUser.uid) {
+          setUserProfile(updatedData);
+        }
+        return updatedData;
+      }
+
+      // New User Profile Creation
+      const newProfile: UserProfile = {
+        uid: fbUser.uid,
+        name: fbUser.displayName || fbUser.email?.split('@')[0] || 'User',
+        email: fbUser.email || '',
+        photoURL: fbUser.photoURL || '',
+        authMethod: 'GOOGLE',
+        role: isRootAdmin ? 'ADMIN' : 'SALESPERSON',
+        approvalStatus: isRootAdmin ? 'APPROVED' : 'PENDING',
+        isFirstUser: isRootAdmin,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await setDoc(userDocRef, newProfile);
+      if (activeUidRef.current === fbUser.uid) {
+        setUserProfile(newProfile);
+      }
+      return newProfile;
+    })();
+
+    inFlightProfileLoadRef.current.set(fbUser.uid, promise);
+    try {
+      return await promise;
+    } finally {
+      inFlightProfileLoadRef.current.delete(fbUser.uid);
+    }
+  }, []);
+
+  // Test connection and capture any redirect sign-in errors on mount
   useEffect(() => {
     testConnection();
+    getRedirectResult(auth).catch((err) => {
+      console.error('Google redirect result error:', err);
+      setAuthError(formatFirebaseAuthError(err, getCurrentHostname()));
+    });
   }, []);
 
   // Listen to Auth State and subscribe to real-time self profile changes
@@ -63,42 +218,68 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     let unsubSelfProfile: (() => void) | null = null;
 
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      setCurrentUser(fbUser);
+      if (unsubSelfProfile) {
+        unsubSelfProfile();
+        unsubSelfProfile = null;
+      }
+
+      activeUidRef.current = fbUser?.uid ?? null;
+      setCurrentUser(toAuthUserIdentity(fbUser));
+
       if (fbUser) {
-        setLoading(true);
+        setAuthError(null);
+        setProfileError(null);
+        setProfileLoading(true);
+        // Boot auth resolution is known once onAuthStateChanged fires
+        setAuthLoading(false);
+
         try {
           await loadOrCreateUserProfile(fbUser);
+          if (activeUidRef.current === fbUser.uid) {
+            setProfileError(null);
+          }
         } catch (err) {
           console.error('Failed to load or create profile:', err);
+          if (activeUidRef.current === fbUser.uid) {
+            setProfileError(formatFirebaseAuthError(err, getCurrentHostname()));
+          }
         } finally {
-          setLoading(false);
+          if (activeUidRef.current === fbUser.uid) {
+            setProfileLoading(false);
+          }
         }
 
         // Real-time listener on own profile doc so approvals trigger immediate entry
-        try {
-          const selfDocRef = doc(db, COLLECTIONS.USERS, fbUser.uid);
-          unsubSelfProfile = onSnapshot(
-            selfDocRef,
-            (snap) => {
-              if (snap.exists()) {
-                const profile = snap.data() as UserProfile;
-                setUserProfile(profile);
+        if (activeUidRef.current === fbUser.uid) {
+          try {
+            const selfDocRef = doc(db, COLLECTIONS.USERS, fbUser.uid);
+            unsubSelfProfile = onSnapshot(
+              selfDocRef,
+              (snap) => {
+                if (snap.exists() && activeUidRef.current === fbUser.uid) {
+                  const profile = snap.data() as UserProfile;
+                  setUserProfile(profile);
+                  setProfileError(null);
+                }
+              },
+              (err) => {
+                console.warn('Real-time self profile listener notice:', err.message);
+                if (activeUidRef.current === fbUser.uid) {
+                  setProfileError((prev) => prev || formatFirebaseAuthError(err, getCurrentHostname()));
+                }
               }
-            },
-            (err) => {
-              console.warn('Real-time self profile listener notice:', err.message);
-            }
-          );
-        } catch (err) {
-          console.warn('Could not attach self profile listener:', err);
+            );
+          } catch (err) {
+            console.warn('Could not attach self profile listener:', err);
+          }
         }
       } else {
-        if (unsubSelfProfile) {
-          unsubSelfProfile();
-          unsubSelfProfile = null;
-        }
         setUserProfile(null);
-        setLoading(false);
+        setProfileError(null);
+        setProfileLoading(false);
+        setPreviewSalespersonId(null);
+        setPreviewSalespersonName(null);
+        setAuthLoading(false);
       }
     });
 
@@ -108,7 +289,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         unsubSelfProfile();
       }
     };
-  }, []);
+  }, [loadOrCreateUserProfile]);
 
   // Listen to Users collection in real-time for Admins
   useEffect(() => {
@@ -118,10 +299,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
 
     const cleanEmail = (currentUser.email || '').toLowerCase().trim();
-    const isRootAdmin = cleanEmail === 'abkxai@gmail.com';
-    const isProfileAdmin = userProfile?.role === 'ADMIN';
+    const isRootAdmin = cleanEmail === ROOT_ADMIN_EMAIL;
+    const isProfileAdmin = userProfile?.role === 'ADMIN' && userProfile?.approvalStatus === 'APPROVED';
 
-    // Only administrators are permitted to listen to the all-users collection
     if (!isRootAdmin && !isProfileAdmin) {
       setAllUsers([]);
       return;
@@ -136,7 +316,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           snapshot.forEach((d) => {
             users.push(d.data() as UserProfile);
           });
-          // Sort by createdAt descending (newest first)
           users.sort(
             (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
           );
@@ -158,151 +337,117 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   }, [currentUser?.uid, currentUser?.email, userProfile?.role, userProfile?.approvalStatus]);
 
-  // Load or create user profile from Firestore upon Google sign-in
-  const loadOrCreateUserProfile = async (fbUser: FirebaseUser) => {
-    const userDocRef = doc(db, COLLECTIONS.USERS, fbUser.uid);
-    const userSnapshot = await getDoc(userDocRef);
-
-    const now = new Date().toISOString();
-    const cleanEmail = (fbUser.email || '').toLowerCase().trim();
-    const isRootAdmin = cleanEmail === 'abkxai@gmail.com';
-
-    if (userSnapshot.exists()) {
-      const existingData = userSnapshot.data() as UserProfile;
-
-      // Determine authoritative role and status: root admin is always ADMIN & APPROVED
-      const effectiveRole: UserRole = isRootAdmin ? 'ADMIN' : (existingData.role || 'SALESPERSON');
-      const effectiveStatus: UserApprovalStatus = isRootAdmin
-        ? 'APPROVED'
-        : (existingData.approvalStatus || 'PENDING');
-
-      const updatedData: UserProfile = {
-        ...existingData,
-        name: existingData.name || fbUser.displayName || fbUser.email?.split('@')[0] || 'User',
-        email: fbUser.email || existingData.email || '',
-        photoURL: fbUser.photoURL || existingData.photoURL || '',
-        role: effectiveRole,
-        approvalStatus: effectiveStatus,
-        isFirstUser: isRootAdmin ? true : (existingData.isFirstUser || false),
-        updatedAt: now,
-      };
-
-      // If root admin was not ADMIN or APPROVED in store, or photo changed, update Firestore
-      if (
-        (isRootAdmin && (existingData.role !== 'ADMIN' || existingData.approvalStatus !== 'APPROVED')) ||
-        existingData.photoURL !== updatedData.photoURL ||
-        existingData.email !== updatedData.email ||
-        !existingData.name
-      ) {
-        updateDoc(userDocRef, {
-          photoURL: updatedData.photoURL,
-          email: updatedData.email,
-          name: updatedData.name,
-          role: updatedData.role,
-          approvalStatus: updatedData.approvalStatus,
-          isFirstUser: updatedData.isFirstUser,
-          updatedAt: now,
-        }).catch(console.warn);
-      }
-
-      setUserProfile(updatedData);
-      return;
-    }
-
-    // New User Profile Creation
-    // Root Admin (abkxai@gmail.com) is immediately APPROVED as ADMIN.
-    // All other users are created with approvalStatus: 'PENDING' and role: 'SALESPERSON'.
-    const newProfile: UserProfile = {
-      uid: fbUser.uid,
-      name: fbUser.displayName || fbUser.email?.split('@')[0] || 'User',
-      email: fbUser.email || '',
-      photoURL: fbUser.photoURL || '',
-      authMethod: 'GOOGLE',
-      role: isRootAdmin ? 'ADMIN' : 'SALESPERSON',
-      approvalStatus: isRootAdmin ? 'APPROVED' : 'PENDING',
-      isFirstUser: isRootAdmin,
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    // This setDoc will succeed because firestore.rules explicitly allows
-    // isRootAdmin OR request.resource.data.approvalStatus == 'PENDING'
-    await setDoc(userDocRef, newProfile);
-    setUserProfile(newProfile);
-  };
-
   /**
-   * Primary Login: Google OAuth Popup
+   * Primary Login: Google OAuth Popup (preserves AuthScreen mounted so errors remain visible)
    */
   const loginWithGoogle = async () => {
-    setLoading(true);
+    setAuthError(null);
+    setProfileError(null);
+    setSigningIn(true);
     try {
       const result = await signInWithPopup(auth, googleProvider);
       if (result.user) {
-        await loadOrCreateUserProfile(result.user);
+        activeUidRef.current = result.user.uid;
+        setProfileLoading(true);
+        try {
+          const identity = toAuthUserIdentity(result.user);
+          if (identity) {
+            await loadOrCreateUserProfile(identity);
+          }
+        } catch (profileErr) {
+          console.error('Profile load error after Google sign-in:', profileErr);
+          setProfileError(formatFirebaseAuthError(profileErr, getCurrentHostname()));
+        } finally {
+          setProfileLoading(false);
+        }
       }
-    } catch (err: any) {
+    } catch (err) {
       console.error('Google Sign-In Error:', err);
-      if (
-        err.code === 'auth/popup-closed-by-user' ||
-        err.code === 'auth/cancelled-popup-request'
-      ) {
-        setLoading(false);
-        return;
-      }
-      setLoading(false);
-      throw new Error(err.message || 'Google sign-in could not be completed. Please try again.');
+      const formatted = formatFirebaseAuthError(err, getCurrentHostname());
+      setAuthError(formatted);
+    } finally {
+      setSigningIn(false);
     }
   };
 
   const logout = async () => {
-    setLoading(true);
+    setSigningIn(false);
+    setProfileLoading(false);
+    setAuthError(null);
+    setProfileError(null);
     try {
       await signOut(auth);
+      activeUidRef.current = null;
       setUserProfile(null);
       setCurrentUser(null);
       setPreviewSalespersonId(null);
       setPreviewSalespersonName(null);
     } catch (err) {
       console.error('Sign out error:', err);
-    } finally {
-      setLoading(false);
+      setAuthError(formatFirebaseAuthError(err, getCurrentHostname()));
     }
   };
 
   const refreshProfile = async () => {
     if (!currentUser) return;
+    setProfileLoading(true);
+    setProfileError(null);
     try {
-      const userDocRef = doc(db, COLLECTIONS.USERS, currentUser.uid);
-      const snap = await getDoc(userDocRef);
-      if (snap.exists()) {
-        setUserProfile(snap.data() as UserProfile);
-      }
+      await loadOrCreateUserProfile(currentUser);
     } catch (err) {
       console.error('Error refreshing profile:', err);
+      setProfileError(formatFirebaseAuthError(err, getCurrentHostname()));
+    } finally {
+      setProfileLoading(false);
+    }
+  };
+
+  const cleanEmail = (currentUser?.email || '').toLowerCase().trim();
+  const isRootAdmin = cleanEmail === ROOT_ADMIN_EMAIL;
+  const isAdminRole = isRootAdmin || (userProfile?.role === 'ADMIN' && userProfile?.approvalStatus === 'APPROVED');
+  const isSalespersonRole = !isAdminRole && userProfile?.role === 'SALESPERSON';
+
+  const assertAdmin = () => {
+    if (!currentUser || !isAdminRole) {
+      throw new Error('Administrator authorization is required for user management.');
     }
   };
 
   // Administrator: Update User Role (ADMIN, SALESPERSON, STAFF)
   const updateUserRole = async (uid: string, role: UserRole) => {
+    assertAdmin();
     const docRef = doc(db, COLLECTIONS.USERS, uid);
-    await updateDoc(docRef, { role, updatedAt: new Date().toISOString() });
+    try {
+      await updateDoc(docRef, { role, updatedAt: new Date().toISOString() });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `${COLLECTIONS.USERS}/${uid}`);
+    }
   };
 
   // Administrator: Link or Change Salesperson profile for a user
   const updateUserSalesperson = async (uid: string, salespersonId: string, salespersonName: string) => {
+    assertAdmin();
     const docRef = doc(db, COLLECTIONS.USERS, uid);
-    await updateDoc(docRef, {
-      salespersonId: salespersonId || '',
-      salespersonName: salespersonName || '',
-      updatedAt: new Date().toISOString(),
-    });
+    try {
+      await updateDoc(docRef, {
+        salespersonId: salespersonId || '',
+        salespersonName: salespersonName || '',
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `${COLLECTIONS.USERS}/${uid}`);
+    }
   };
 
   // Administrator: Update Approval Status (APPROVED, DISABLED, REJECTED, PENDING)
   const updateUserStatus = async (uid: string, status: UserApprovalStatus) => {
+    assertAdmin();
     const docRef = doc(db, COLLECTIONS.USERS, uid);
-    await updateDoc(docRef, { approvalStatus: status, updatedAt: new Date().toISOString() });
+    try {
+      await updateDoc(docRef, { approvalStatus: status, updatedAt: new Date().toISOString() });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `${COLLECTIONS.USERS}/${uid}`);
+    }
   };
 
   // Administrator: Approve User (sets approvalStatus to 'APPROVED', optional role & salesperson)
@@ -312,6 +457,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     salespersonId?: string,
     salespersonName?: string
   ) => {
+    assertAdmin();
     const docRef = doc(db, COLLECTIONS.USERS, uid);
     const updates: Partial<UserProfile> = {
       approvalStatus: 'APPROVED',
@@ -320,22 +466,39 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (role) updates.role = role;
     if (salespersonId !== undefined) updates.salespersonId = salespersonId;
     if (salespersonName !== undefined) updates.salespersonName = salespersonName;
-    await updateDoc(docRef, updates);
+    try {
+      await updateDoc(docRef, updates);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `${COLLECTIONS.USERS}/${uid}`);
+    }
   };
 
   // Administrator: Reject User
   const rejectUser = async (uid: string) => {
+    assertAdmin();
     const docRef = doc(db, COLLECTIONS.USERS, uid);
-    await updateDoc(docRef, {
-      approvalStatus: 'REJECTED',
-      updatedAt: new Date().toISOString(),
-    });
+    try {
+      await updateDoc(docRef, {
+        approvalStatus: 'REJECTED',
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `${COLLECTIONS.USERS}/${uid}`);
+    }
   };
 
   // Administrator: Remove User
   const removeUser = async (uid: string) => {
+    assertAdmin();
+    if (currentUser?.uid === uid) {
+      throw new Error('Administrators cannot delete their own user document.');
+    }
     const docRef = doc(db, COLLECTIONS.USERS, uid);
-    await deleteDoc(docRef);
+    try {
+      await deleteDoc(docRef);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `${COLLECTIONS.USERS}/${uid}`);
+    }
   };
 
   // Administrator Preview Switcher (Allows Admins to preview salesperson project isolation)
@@ -344,15 +507,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setPreviewSalespersonName(spName || null);
   };
 
-  const cleanEmail = (currentUser?.email || '').toLowerCase().trim();
-  const isRootAdmin = cleanEmail === 'abkxai@gmail.com';
-  const isAdminRole = isRootAdmin || (userProfile?.role === 'ADMIN' && userProfile?.approvalStatus === 'APPROVED');
-  const isSalespersonRole = !isAdminRole && userProfile?.role === 'SALESPERSON';
-
-  // Active salesperson identity applied to project queries:
-  // - If logged-in user is SALESPERSON: strictly userProfile.salespersonId
-  // - If Admin in preview mode: previewSalespersonId
-  // - If Admin in standard mode: undefined (all projects)
   const activeSalespersonId = isSalespersonRole
     ? userProfile?.salespersonId
     : previewSalespersonId || undefined;
@@ -368,7 +522,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       value={{
         currentUser,
         userProfile,
-        loading,
+        loading: authLoading,
+        signingIn,
+        profileLoading,
+        authError,
+        profileError,
+        clearAuthError,
         loginWithGoogle,
         logout,
         refreshProfile,

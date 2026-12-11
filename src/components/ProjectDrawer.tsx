@@ -96,12 +96,14 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
   const [payType, setPayType] = useState<PaymentType>('Rental');
   const [payRef, setPayRef] = useState('');
   const [paySubmitting, setPaySubmitting] = useState(false);
+  const [payError, setPayError] = useState<string | null>(null);
 
   // Quick Action in view mode: Inline Follow-Up
   const [recordingFollowup, setRecordingFollowup] = useState(false);
   const [followupNotes, setFollowupNotes] = useState('');
   const [followupDate, setFollowupDate] = useState(toInputDateFormat(new Date()));
   const [followupSubmitting, setFollowupSubmitting] = useState(false);
+  const [followupError, setFollowupError] = useState<string | null>(null);
 
   // Form State for create / edit
   const [formData, setFormData] = useState({
@@ -298,6 +300,7 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
     e.preventDefault();
     if (!project || !payAmount || Number(payAmount) <= 0) return;
     setPaySubmitting(true);
+    setPayError(null);
     try {
       await addPaymentReceipt({
         projectId: project.id,
@@ -313,7 +316,7 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
       setPayAmount('');
       setPayRef('');
     } catch (err: any) {
-      alert('Error recording payment: ' + err.message);
+      setPayError(err.message || 'Error recording payment receipt.');
     } finally {
       setPaySubmitting(false);
     }
@@ -324,12 +327,13 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
     e.preventDefault();
     if (!project || !followupNotes.trim()) return;
     setFollowupSubmitting(true);
+    setFollowupError(null);
     try {
       await addPaymentFollowup(project.id, followupNotes.trim(), followupDate);
       setRecordingFollowup(false);
       setFollowupNotes('');
     } catch (err: any) {
-      alert('Error saving follow-up: ' + err.message);
+      setFollowupError(err.message || 'Error saving follow-up.');
     } finally {
       setFollowupSubmitting(false);
     }
@@ -619,12 +623,21 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
                       </h4>
                       <button
                         type="button"
-                        onClick={() => setRecordingPayment(false)}
-                        className="text-slate-400 hover:text-slate-700 text-xs"
+                        onClick={() => {
+                          setRecordingPayment(false);
+                          setPayError(null);
+                        }}
+                        className="text-slate-600 hover:text-slate-900 text-xs cursor-pointer"
                       >
                         Cancel
                       </button>
                     </div>
+
+                    {payError && (
+                      <div role="alert" className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs">
+                        {payError}
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div>
@@ -704,12 +717,21 @@ export const ProjectDrawer: React.FC<ProjectDrawerProps> = ({
                       </h4>
                       <button
                         type="button"
-                        onClick={() => setRecordingFollowup(false)}
-                        className="text-slate-400 hover:text-slate-700 text-xs"
+                        onClick={() => {
+                          setRecordingFollowup(false);
+                          setFollowupError(null);
+                        }}
+                        className="text-slate-600 hover:text-slate-900 text-xs cursor-pointer"
                       >
                         Cancel
                       </button>
                     </div>
+
+                    {followupError && (
+                      <div role="alert" className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs">
+                        {followupError}
+                      </div>
+                    )}
 
                     <textarea
                       required

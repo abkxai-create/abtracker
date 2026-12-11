@@ -6,6 +6,7 @@ import { formatDateDDMMYYYY, calculateDiffDays, getDueStatus } from '../utils/da
 import { formatAED } from '../utils/commercialUtils';
 import { toCompanyCanonicalKey, isCompanyMatch } from '../utils/companyUtils';
 import * as XLSX from 'xlsx';
+import { MetricCard } from './ui/MetricCard';
 import {
   Eye,
   Edit2,
@@ -418,7 +419,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             {isAdmin && onOpenAddModal && (
               <button
                 type="button"
-                onClick={onOpenAddModal}
+                onClick={() => onOpenAddModal()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold rounded-lg shadow-xs transition-all cursor-pointer active:scale-95"
               >
                 <Plus className="w-4 h-4" />
@@ -460,52 +461,34 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
 
         {/* Compact Operational KPIs Ribbon */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
-          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-2.5">
-            <span className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider block">
-              Running Fleet
-            </span>
-            <div className="flex items-baseline gap-2 mt-0.5">
-              <span className="text-base font-extrabold font-mono text-[#0F172A]">
-                {tabCounts.running}
-              </span>
-              <span className="text-[11px] text-[#64748B]">Active & Extended</span>
-            </div>
-          </div>
-
-          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-2.5">
-            <span className="text-[10px] font-bold text-[#D97706] uppercase tracking-wider block">
-              Due Soon (≤7d)
-            </span>
-            <div className="flex items-baseline gap-2 mt-0.5">
-              <span className="text-base font-extrabold font-mono text-[#D97706]">
-                {tabCounts.dueSoon}
-              </span>
-              <span className="text-[11px] text-[#64748B]">Due this week</span>
-            </div>
-          </div>
-
-          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-2.5">
-            <span className="text-[10px] font-bold text-[#DC2626] uppercase tracking-wider block">
-              Overdue Attention
-            </span>
-            <div className="flex items-baseline gap-2 mt-0.5">
-              <span className="text-base font-extrabold font-mono text-[#DC2626]">
-                {tabCounts.overdue}
-              </span>
-              <span className="text-[11px] text-[#64748B]">Overdue rentals</span>
-            </div>
-          </div>
-
-          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-2.5">
-            <span className="text-[10px] font-bold text-[#2563EB] uppercase tracking-wider block">
-              Total On Hire
-            </span>
-            <div className="flex items-baseline gap-2 mt-0.5">
-              <span className="text-base font-extrabold font-mono text-[#2563EB]">
-                {formatAED(totalActiveContractValue)}
-              </span>
-            </div>
-          </div>
+          <MetricCard
+            label="Running Fleet"
+            value={tabCounts.running}
+            sublabel="Active & Extended"
+            onClick={() => setActiveTab(activeTab === 'RUNNING' ? 'ALL' : 'RUNNING')}
+            active={activeTab === 'RUNNING'}
+          />
+          <MetricCard
+            label="Due Soon (≤7d)"
+            value={tabCounts.dueSoon}
+            sublabel="Due this week"
+            tone="amber"
+            onClick={() => setActiveTab(activeTab === 'DUE_SOON' ? 'ALL' : 'DUE_SOON')}
+            active={activeTab === 'DUE_SOON'}
+          />
+          <MetricCard
+            label="Overdue Attention"
+            value={tabCounts.overdue}
+            sublabel="Overdue rentals"
+            tone="red"
+            onClick={() => setActiveTab(activeTab === 'OVERDUE' ? 'ALL' : 'OVERDUE')}
+            active={activeTab === 'OVERDUE'}
+          />
+          <MetricCard
+            label="Total On Hire"
+            value={formatAED(totalActiveContractValue)}
+            tone="blue"
+          />
         </div>
 
         {/* Primary Filter Tabs Bar & One-Tap Most Due Days Button */}

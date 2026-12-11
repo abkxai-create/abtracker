@@ -203,7 +203,8 @@ export const SalespersonDashboard: React.FC<SalespersonDashboardProps> = ({
         <div className="flex items-center gap-2">
           {onOpenAddModal && (
             <button
-              onClick={onOpenAddModal}
+              type="button"
+              onClick={() => onOpenAddModal()}
               className="inline-flex items-center gap-2 px-4 py-2 bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold rounded-lg shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
@@ -447,7 +448,8 @@ export const SalespersonDashboard: React.FC<SalespersonDashboardProps> = ({
             </p>
             {onOpenAddModal && activeTab === 'ACTIVE' && (
               <button
-                onClick={onOpenAddModal}
+                type="button"
+                onClick={() => onOpenAddModal()}
                 className="mt-4 inline-flex items-center gap-2 px-4 py-2 bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-medium rounded-lg shadow-xs transition cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
