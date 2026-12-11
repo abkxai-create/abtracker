@@ -1,18 +1,23 @@
-import { CompanyRecord, Project } from '../types';
+import { CompanyRecord } from '../types';
 
 /**
  * Normalizes phone numbers to standard UAE local format (e.g. '0552585480') or standard digits.
  * Removes all formatting artifacts: dashes, spaces, slashes, periods, parentheses.
  * Normalizes +971 or 00971 country code to local '05...' prefix.
+ * Also restores leading '0' when Excel strips it from 9-digit UAE numbers (e.g. 524231250 -> 0524231250).
  */
-export function normalizeMobileNumber(mobile?: string | null): string {
-  if (!mobile) return '';
+export function normalizeMobileNumber(mobile?: string | number | null): string {
+  if (mobile === undefined || mobile === null) return '';
   const digits = String(mobile).replace(/\D/g, '');
   if (!digits) return '';
 
   // UAE country code: 9715XXXXXXXX -> 05XXXXXXXX
   if (digits.startsWith('9715') && digits.length >= 11) {
     return '05' + digits.substring(4);
+  }
+  // UAE landline with country code: 9714XXXXXXX / 9712XXXXXXX / 9716XXXXXXX etc.
+  if (digits.startsWith('971') && digits.length === 11) {
+    return '0' + digits.substring(3);
   }
   // UAE country code with leading 00: 009715XXXXXXXX -> 05XXXXXXXX
   if (digits.startsWith('009715') && digits.length >= 13) {
@@ -22,12 +27,166 @@ export function normalizeMobileNumber(mobile?: string | null): string {
   if (digits.length === 9 && digits.startsWith('5')) {
     return '0' + digits;
   }
+  // UAE landline without leading 0 (e.g. 4XXXXXXX, 2XXXXXXX, 6XXXXXXX - 8 digits) -> 04XXXXXXX
+  if (digits.length === 8 && /^[234679]/.test(digits)) {
+    return '0' + digits;
+  }
   // Already UAE local format e.g. 05XXXXXXXX
   if (digits.startsWith('05') && digits.length === 10) {
     return digits;
   }
 
   return digits;
+}
+
+export interface ParsedPhoneResult {
+  primary: string;
+  additional: string[];
+  all: string[];
+  allNormalized: string[];
+}
+
+/**
+ * Formats a single cleaned phone token for consistent display while preserving
+ * restored UAE leading zeros (e.g. 524231250 -> 0524231250).
+ */
+function formatSinglePhoneToken(token: string): { display: string; normalized: string } | null {
+  const trimmed = token.trim().replace(/^[\s\-–—:;,./|]+|[\s\-–—:;,./|]+$/g, '');
+  if (!trimmed) return null;
+
+  const digits = trimmed.replace(/\D/g, '');
+  // Ignore tokens with fewer than 6 digits (likely stray text or labels)
+  if (digits.length < 6) return null;
+
+  const normalized = normalizeMobileNumber(trimmed);
+  if (!normalized) return null;
+
+  // If the original input was plain digits missing the UAE leading 0 (e.g. Excel numeric cell 524231250),
+  // use the restored normalized form (0524231250) as the display value.
+  const isPlainDigits = /^\d+$/.test(trimmed);
+  const display = isPlainDigits ? normalized : trimmed;
+
+  return { display, normalized };
+}
+
+/**
+ * Parses a raw phone cell that may contain ONE or MULTIPLE phone numbers separated by
+ * '/', ',', ';', '|', newlines, '&', or ' - ' between distinct phone numbers.
+ * Example: "0501011657/0569934694/0545613877" ->
+ *   primary: "0501011657"
+ *   additional: ["0569934694", "0545613877"]
+ *   all: ["0501011657", "0569934694", "0545613877"]
+ *   allNormalized: ["0501011657", "0569934694", "0545613877"]
+ */
+export function parseMultiplePhones(raw?: string | number | null): ParsedPhoneResult {
+  if (raw === undefined || raw === null) {
+    return { primary: '', additional: [], all: [], allNormalized: [] };
+  }
+
+  const str = String(raw).trim();
+  if (!str) {
+    return { primary: '', additional: [], all: [], allNormalized: [] };
+  }
+
+  // First split on explicit multi-number delimiters: / , ; | newline &
+  // Also split on " - " or " – " only when surrounded by spaces (so 052-1234567 stays intact!)
+  const rawTokens = str
+    .split(/[\/,;\|\n\r&]+|\s+[-–—]\s+|\s{2,}/)
+    .flatMap((chunk) => {
+      const cleaned = chunk.trim();
+      if (!cleaned) return [];
+      // Handle rare case where two full 9-10 digit UAE numbers are separated by a single space
+      // e.g. "0501234567 0559876543"
+      const multiSpaceMatch = cleaned.match(/^(?:0?5\d{8}|\+?971\s?5\d{8})(?:\s+(?:0?5\d{8}|\+?971\s?5\d{8}))+$/);
+      if (multiSpaceMatch) {
+        return cleaned.split(/\s+/);
+      }
+      return [cleaned];
+    });
+
+  const seenNormalized = new Set<string>();
+  const all: string[] = [];
+  const allNormalized: string[] = [];
+
+  for (const token of rawTokens) {
+    const parsed = formatSinglePhoneToken(token);
+    if (!parsed) continue;
+    if (seenNormalized.has(parsed.normalized)) continue;
+    seenNormalized.add(parsed.normalized);
+    all.push(parsed.display);
+    allNormalized.push(parsed.normalized);
+  }
+
+  return {
+    primary: all[0] || '',
+    additional: all.slice(1),
+    all,
+    allNormalized,
+  };
+}
+
+/**
+ * Returns all unique phone numbers (primary first, followed by additionalMobiles) for a company.
+ */
+export function getCompanyAllPhones(
+  comp?: Pick<CompanyRecord, 'mobile' | 'additionalMobiles'> | null
+): string[] {
+  if (!comp) return [];
+  const combined = [
+    ...(comp.mobile ? parseMultiplePhones(comp.mobile).all : []),
+    ...(Array.isArray(comp.additionalMobiles)
+      ? comp.additionalMobiles.flatMap((m) => parseMultiplePhones(m).all)
+      : []),
+  ];
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const num of combined) {
+    const norm = normalizeMobileNumber(num);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    unique.push(num);
+  }
+  return unique;
+}
+
+/**
+ * Merges existing company phone numbers with incoming phone numbers (string or list),
+ * preserving the existing primary number if set and appending any newly discovered unique numbers.
+ */
+export function mergeCompanyPhones(
+  existingPrimary?: string,
+  existingAdditional?: string[],
+  incoming?: string | string[] | null
+): ParsedPhoneResult {
+  const existingList = getCompanyAllPhones({
+    mobile: existingPrimary,
+    additionalMobiles: existingAdditional,
+  });
+
+  const incomingList = Array.isArray(incoming)
+    ? incoming.flatMap((item) => parseMultiplePhones(item).all)
+    : incoming
+    ? parseMultiplePhones(incoming).all
+    : [];
+
+  const seen = new Set<string>();
+  const all: string[] = [];
+  const allNormalized: string[] = [];
+
+  for (const num of [...existingList, ...incomingList]) {
+    const norm = normalizeMobileNumber(num);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    all.push(num);
+    allNormalized.push(norm);
+  }
+
+  return {
+    primary: all[0] || '',
+    additional: all.slice(1),
+    all,
+    allNormalized,
+  };
 }
 
 /**
@@ -51,7 +210,10 @@ export function toCompanyCanonicalKey(name: string): string {
 
   // Remove common legal suffix patterns at the end of the name or surrounded by word boundaries
   cleaned = cleaned
-    .replace(/\b(l\s*l\s*c|llc|f\s*z\s*e|fze|f\s*z\s*c\s*o|fzco|f\s*z|fz|p\s*j\s*s\s*c|pjsc|l\s*t\s*d|ltd|limited|corp|corporation|inc|incorporated|est|establishment|w\s*l\s*l|wll|s\s*p\s*c|spc|co|company)\b/gi, '')
+    .replace(
+      /\b(l\s*l\s*c|llc|f\s*z\s*e|fze|f\s*z\s*c\s*o|fzco|f\s*z|fz|p\s*j\s*s\s*c|pjsc|l\s*t\s*d|ltd|limited|corp|corporation|inc|incorporated|est|establishment|w\s*l\s*l|wll|s\s*p\s*c|spc|co|company)\b/gi,
+      ''
+    )
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -61,13 +223,11 @@ export function toCompanyCanonicalKey(name: string): string {
 /**
  * Cleans and capitalizes a company name for authoritative display.
  * Strips duplicate spaces and cleans punctuation formatting.
+ * Preserves slashes inside dual legal names (e.g. "COMPANY A / COMPANY B").
  */
 export function toCanonicalDisplayCompanyName(name: string): string {
   if (!name) return '';
-  return name
-    .trim()
-    .replace(/\s+/g, ' ')
-    .toUpperCase();
+  return name.trim().replace(/\s+/g, ' ').toUpperCase();
 }
 
 /**
@@ -181,11 +341,14 @@ export function findCanonicalCompany(
   const exactKey = companies.find((c) => toCompanyCanonicalKey(c.companyName) === targetKey);
   if (exactKey) return exactKey;
 
-  // 4. Same canonical phone + high name similarity
+  // 4. Same canonical phone (checking primary + additional phones) + high name similarity
   if (targetPhone && targetPhone.length >= 8) {
     const byPhone = companies.find((c) => {
-      const cPhone = normalizeMobileNumber(c.mobile);
-      if (cPhone && cPhone === targetPhone) {
+      const cPhones = new Set([
+        ...(c.normalizedMobiles || []),
+        ...getCompanyAllPhones(c).map((m) => normalizeMobileNumber(m)),
+      ]);
+      if (cPhones.has(targetPhone)) {
         const cKey = toCompanyCanonicalKey(c.companyName);
         return computeStringSimilarity(targetKey, cKey) >= 0.82;
       }
@@ -234,7 +397,7 @@ export function checkPotentialDuplicateCompany(
 
 /**
  * Deduplicates a list of CompanyRecords into a unique list of canonical companies.
- * Ensures exactly ONE company record per real entity.
+ * Ensures exactly ONE company record per real entity and merges additional phone numbers.
  */
 export function deduplicateCompanyRecords(companies: CompanyRecord[]): CompanyRecord[] {
   // 1. Group records by canonical key or ID
@@ -250,11 +413,15 @@ export function deduplicateCompanyRecords(companies: CompanyRecord[]): CompanyRe
 
   const result: CompanyRecord[] = [];
 
-  for (const [key, group] of groups.entries()) {
+  for (const [, group] of groups.entries()) {
     if (group.length === 1) {
       const single = { ...group[0] };
       single.normalizedName = toCompanyCanonicalKey(single.companyName);
-      single.normalizedMobile = normalizeMobileNumber(single.mobile);
+      const parsed = mergeCompanyPhones(single.mobile, single.additionalMobiles);
+      single.mobile = parsed.primary || single.mobile || '';
+      single.additionalMobiles = parsed.additional;
+      single.normalizedMobile = parsed.allNormalized[0] || normalizeMobileNumber(single.mobile);
+      single.normalizedMobiles = parsed.allNormalized;
       result.push(single);
       continue;
     }
@@ -272,10 +439,15 @@ export function deduplicateCompanyRecords(companies: CompanyRecord[]): CompanyRe
     const canonical: CompanyRecord = { ...sorted[0] };
     canonical.normalizedName = toCompanyCanonicalKey(canonical.companyName);
 
-    // Merge best fields from duplicates
+    let mergedPhones = mergeCompanyPhones(canonical.mobile, canonical.additionalMobiles);
+
+    // Merge best fields and all unique phone numbers from duplicates
     for (let i = 1; i < sorted.length; i++) {
       const other = sorted[i];
-      if (!canonical.mobile && other.mobile) canonical.mobile = other.mobile;
+      const otherPhones = getCompanyAllPhones(other);
+      if (otherPhones.length > 0) {
+        mergedPhones = mergeCompanyPhones(mergedPhones.primary, mergedPhones.additional, otherPhones);
+      }
       if (!canonical.contactPerson && other.contactPerson) canonical.contactPerson = other.contactPerson;
       if (!canonical.email && other.email) canonical.email = other.email;
       if (!canonical.remarks && other.remarks) canonical.remarks = other.remarks;
@@ -285,7 +457,10 @@ export function deduplicateCompanyRecords(companies: CompanyRecord[]): CompanyRe
       }
     }
 
-    canonical.normalizedMobile = normalizeMobileNumber(canonical.mobile);
+    canonical.mobile = mergedPhones.primary;
+    canonical.additionalMobiles = mergedPhones.additional;
+    canonical.normalizedMobile = mergedPhones.allNormalized[0] || '';
+    canonical.normalizedMobiles = mergedPhones.allNormalized;
     result.push(canonical);
   }
 

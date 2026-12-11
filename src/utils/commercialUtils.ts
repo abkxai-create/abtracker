@@ -210,7 +210,28 @@ export function getProjectRentalBreakdown(project: Project): ProjectRentalBreakd
     isMonthlyRecurring = false;
     monthlyRentalRate = 0;
     contractedMonthsCount = 1;
-  } else if (monthlyRate > 0) {
+  } else if (Array.isArray(project.rentalPeriods) && project.rentalPeriods.length > 0) {
+    // =========================================================================
+    // EXPLICIT PER-CYCLE RENTAL PERIODS (Custom Extended Cycle Rent Amounts)
+    // Supports multiple extensions with distinct rent amounts per extended cycle
+    // =========================================================================
+    const storedPeriods = project.rentalPeriods;
+    const origPeriods = storedPeriods.filter((p) => p.periodType !== 'EXTENSION');
+    const extPeriods = storedPeriods.filter((p) => p.periodType === 'EXTENSION');
+
+    hasExtension = extPeriods.length > 0;
+    originalHirePeriodDays =
+      origPeriods.reduce((sum, p) => sum + Number(p.durationDays || 0), 0) ||
+      Number(project.originalHirePeriodDays || project.hirePeriodDays || 30);
+    originalRentalAmount =
+      Math.round(origPeriods.reduce((sum, p) => sum + Number(p.amount || 0), 0) * 100) / 100;
+    extensionDays = extPeriods.reduce((sum, p) => sum + Number(p.durationDays || 0), 0);
+    extensionRentalAmount =
+      Math.round(extPeriods.reduce((sum, p) => sum + Number(p.amount || 0), 0) * 100) / 100;
+    isMonthlyRecurring = false;
+    monthlyRentalRate = monthlyRate;
+    contractedMonthsCount = Math.max(1, storedPeriods.length);
+  } else if (monthlyRate > 0 && !(Number(project.extensionRentalAmount || 0) > 0 || Number(project.extensionDays || 0) > 0)) {
     // =========================================================================
     // MONTHLY RECURRING HIRE (e.g. PRJ-0032 Al Fakher)
     // Formula: Month 1 = Base supply, delivery & install (e.g. AED 7,875)
@@ -315,13 +336,25 @@ export function getProjectRentalBreakdown(project: Project): ProjectRentalBreakd
   // Original Due Date is the authoritative base due date for the original hire period
   // Rule: NEW DUE DATE = ORIGINAL DUE DATE + EXTENSION DAYS
   // Extension MUST always be added to the EXISTING DUE DATE, never to the delivery date
+  const storedPeriodsList =
+    !isStoneCroft && Array.isArray(project.rentalPeriods) && project.rentalPeriods.length > 0
+      ? project.rentalPeriods
+      : null;
+
   const origDueDate =
+    (storedPeriodsList
+      ? storedPeriodsList.filter((p) => p.periodType !== 'EXTENSION').slice(-1)[0]?.endDate
+      : undefined) ||
     project.originalDueDate ||
     (project.dueDate && project.extensionDays && Number(project.extensionDays) > 0
       ? addDaysToDate(project.dueDate, -Number(project.extensionDays))
       : (project.dueDate || calculateDueDate(deliveryDate, originalHirePeriodDays)));
 
-  if (hasExtension && extensionDays > 0) {
+  if (storedPeriodsList) {
+    for (const p of storedPeriodsList) {
+      rentalPeriods.push({ ...p });
+    }
+  } else if (hasExtension && extensionDays > 0) {
     const { newDueDate, extensionStartDate, extensionEndDate } = calculateExtensionDetails(
       origDueDate,
       originalHirePeriodDays,
@@ -457,12 +490,16 @@ export function generateMonthlyPaymentSchedule(
       const totalDays = period.durationDays || Math.max(1, Math.round((pEnd.getTime() - pStart.getTime()) / (1000 * 60 * 60 * 24)) + 1);
 
       // Check tagged payments for this period
-      const tagMatch =
-        (taggedMap.get(period.label.toLowerCase()) || 0) +
-        (taggedMap.get(period.periodType.toLowerCase()) || 0) +
-        (idx === 0
+      // Match exact period label; only apply generic 'original'/'extension' tags once so multi-cycle extensions don't double-count
+      const firstExtIdx = breakdown.rentalPeriods.findIndex((p) => p.periodType === 'EXTENSION');
+      const exactLabelMatch = taggedMap.get(period.label.toLowerCase()) || 0;
+      const genericFallbackMatch =
+        idx === 0
           ? (taggedMap.get('original') || 0) + (taggedMap.get('initial') || 0) + (taggedMap.get('month 1') || 0)
-          : (taggedMap.get('extension') || 0) + (taggedMap.get('ext') || 0) + (taggedMap.get('next month') || 0));
+          : idx === firstExtIdx
+          ? (taggedMap.get('extension') || 0) + (taggedMap.get('ext') || 0) + (taggedMap.get('next month') || 0)
+          : 0;
+      const tagMatch = exactLabelMatch + genericFallbackMatch;
 
       let receivedAmount = tagMatch;
 
@@ -496,7 +533,7 @@ export function generateMonthlyPaymentSchedule(
         unaccruedAmount = 0;
         isUpcoming = false;
 
-        if (receivedAmount >= period.amount - 0.01) {
+        if (period.amount <= 0 || receivedAmount >= period.amount - 0.01) {
           status = 'PAID';
           canRecordPayment = false;
         } else if (receivedAmount > 0) {
@@ -514,7 +551,7 @@ export function generateMonthlyPaymentSchedule(
         unaccruedAmount = Math.round((period.amount - accruedAmount) * 100) / 100;
         isUpcoming = false;
 
-        if (receivedAmount >= accruedAmount) {
+        if (period.amount <= 0 || receivedAmount >= accruedAmount) {
           // Accrued portion through today is satisfied!
           // Cannot record payments for future unelapsed days!
           status = 'PAID';

@@ -16,12 +16,15 @@ import { CreateProjectModal } from './components/CreateProjectModal';
 import { ProjectDetailsModal } from './components/ProjectDetailsModal';
 import { CopyProjectModal } from './components/CopyProjectModal';
 import { ImportExportModal } from './components/ImportExportModal';
+import { CompanyImportModal } from './components/CompanyImportModal';
+import { DataResetModal } from './components/DataResetModal';
 import { toInputDateFormat } from './utils/dateUtils';
 import {
   Trash2,
   AlertTriangle,
   X,
   Sparkles,
+  Upload,
 } from 'lucide-react';
 
 const AppContent: React.FC = () => {
@@ -59,8 +62,12 @@ const AppContent: React.FC = () => {
   const [copyModalOpen, setCopyModalOpen] = useState(false);
   const [copySourceProject, setCopySourceProject] = useState<Project | null>(null);
 
-  // CSV/Excel Import Modal
+  // CSV/Excel Project Import Modal
   const [importModalOpen, setImportModalOpen] = useState(false);
+
+  // Company Bulk Import Modal & Admin Data Reset Modal
+  const [companyImportModalOpen, setCompanyImportModalOpen] = useState(false);
+  const [dataResetModalOpen, setDataResetModalOpen] = useState(false);
 
   // In-app toast notification state
   const [toastNotice, setToastNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -390,26 +397,37 @@ const AppContent: React.FC = () => {
         />
 
         <main className="flex-1 p-3 sm:p-5 lg:p-6 max-w-[1600px] w-full mx-auto space-y-5">
-          {/* Seed demo banner if brand new database */}
-          {isAdmin && allProjectsEver.length === 0 && (
+          {/* Empty database quick-start banner */}
+          {isAdmin && allProjectsEver.length === 0 && companies.length === 0 && (
             <div className="p-4 bg-[#0F172A] text-white rounded-xl shadow-md border border-[#1E293B] flex flex-col sm:flex-row items-center justify-between gap-4">
               <div className="flex items-center gap-3">
                 <div className="p-2.5 bg-white/10 rounded-lg">
                   <Sparkles className="w-5 h-5 text-[#F59E0B]" />
                 </div>
                 <div>
-                  <h3 className="font-semibold text-sm text-white">Welcome to AB TRACKER</h3>
+                  <h3 className="font-semibold text-sm text-white">Clean Database Ready</h3>
                   <p className="text-xs text-[#94A3B8] font-normal">
-                    Your database is currently empty. Would you like to load demonstration scaffolding records?
+                    Import your client companies from Excel/CSV or load demonstration records to get started.
                   </p>
                 </div>
               </div>
-              <button
-                onClick={handleSeedDemoData}
-                className="px-4 py-2 bg-[#2563EB] hover:bg-blue-700 text-white font-medium text-xs rounded-lg shadow-xs transition whitespace-nowrap cursor-pointer active:scale-95"
-              >
-                Load Demo Scaffolding Records
-              </button>
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setCompanyImportModalOpen(true)}
+                  className="px-4 py-2 bg-[#2563EB] hover:bg-blue-700 text-white font-semibold text-xs rounded-lg shadow-xs transition whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Import Companies</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSeedDemoData}
+                  className="px-3.5 py-2 bg-white/10 hover:bg-white/15 text-slate-200 font-medium text-xs rounded-lg transition whitespace-nowrap cursor-pointer"
+                >
+                  Load Demo Records
+                </button>
+              </div>
             </div>
           )}
 
@@ -469,6 +487,8 @@ const AppContent: React.FC = () => {
                       onViewProject={handleOpenDetails}
                       onEditProject={handleOpenEditModal}
                       onOpenAddModal={handleOpenAddModal}
+                      onOpenCompanyImport={() => setCompanyImportModalOpen(true)}
+                      onOpenDataReset={() => setDataResetModalOpen(true)}
                       initialSelectedCompanyId={selectedCompanyId}
                       onClearInitialCompany={() => setSelectedCompanyId(null)}
                     />
@@ -485,6 +505,8 @@ const AppContent: React.FC = () => {
                       onViewProject={handleOpenDetails}
                       onEditProject={handleOpenEditModal}
                       onCopyProject={handleOpenCopyModal}
+                      onOpenCompanyImport={() => setCompanyImportModalOpen(true)}
+                      onOpenDataReset={() => setDataResetModalOpen(true)}
                       initialSubTab={getSettingsSubTab()}
                     />
                   )}
@@ -561,10 +583,42 @@ const AppContent: React.FC = () => {
         }}
       />
 
-      {/* CSV/XLSX Bulk Import Modal */}
+      {/* CSV/XLSX Bulk Project Import Modal */}
       <ImportExportModal
         isOpen={importModalOpen}
         onClose={() => setImportModalOpen(false)}
+      />
+
+      {/* Bulk Company Import Modal (Excel/CSV + Copy-Paste with Multi-Phone Splitting) */}
+      <CompanyImportModal
+        isOpen={companyImportModalOpen}
+        onClose={() => setCompanyImportModalOpen(false)}
+        onOpenResetModal={() => setDataResetModalOpen(true)}
+        onImportComplete={(res) => {
+          setCurrentTab('companies');
+          setToastNotice({
+            type: 'success',
+            message: `Imported ${res.created} new and updated ${res.updated} companies${
+              res.autoCreatedSalespersons.length > 0
+                ? ` (auto-created: ${res.autoCreatedSalespersons.join(', ')})`
+                : ''
+            }.`,
+          });
+        }}
+      />
+
+      {/* Admin Full Data Reset Modal (Delete All Companies & Projects) */}
+      <DataResetModal
+        isOpen={dataResetModalOpen}
+        onClose={() => setDataResetModalOpen(false)}
+        onOpenCompanyImport={() => setCompanyImportModalOpen(true)}
+        onCompleted={(res) => {
+          setSelectedCompanyId(null);
+          setToastNotice({
+            type: 'success',
+            message: `Deleted ${res.companiesDeleted} companies and ${res.projectsDeleted} projects. Counter reset to PRJ-0001.`,
+          });
+        }}
       />
 
       {/* Soft Delete Confirmation Dialog */}

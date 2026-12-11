@@ -19,6 +19,7 @@ import {
   isProjectCodeUnique,
   findProjectByCode,
 } from '../utils/codeGenerator';
+import { getCompanyAllPhones, isCompanyMatch } from '../utils/companyUtils';
 import { useProjects } from '../context/ProjectContext';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -101,6 +102,13 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
   // Company suggestions autocomplete
   const [companySuggestions, setCompanySuggestions] = useState<typeof companies>([]);
   const [showCompanySuggest, setShowCompanySuggest] = useState(false);
+
+  // All stored phone numbers for the currently matched company
+  const selectedCompanyPhones = useMemo(() => {
+    if (!formData.company.trim()) return [];
+    const matched = companies.find((c) => isCompanyMatch(c.companyName, formData.company));
+    return matched ? getCompanyAllPhones(matched) : [];
+  }, [companies, formData.company]);
 
   // Reset form when modal opens
   useEffect(() => {
@@ -528,9 +536,16 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
                             >
                               <div>
                                 <span className="font-bold text-[#0F172A] block">{comp.companyName}</span>
-                                {comp.mobile && (
-                                  <span className="text-[10px] text-slate-400 font-mono">{comp.mobile}</span>
-                                )}
+                                {(() => {
+                                  const phones = getCompanyAllPhones(comp);
+                                  if (phones.length === 0) return null;
+                                  return (
+                                    <span className="text-[10px] text-slate-400 font-mono">
+                                      {phones[0]}
+                                      {phones.length > 1 ? ` (+${phones.length - 1} more)` : ''}
+                                    </span>
+                                  );
+                                })()}
                               </div>
                               {comp.defaultSalespersonName && (
                                 <span className="text-[10px] font-semibold text-blue-600 bg-blue-50 px-2 py-0.5 rounded">
@@ -604,6 +619,27 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
                         placeholder="e.g. 050-1234567"
                         className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-xs sm:text-sm font-mono font-medium text-[#0F172A] focus:outline-none focus:border-[#2563EB] focus:ring-1 focus:ring-[#2563EB]"
                       />
+                      {selectedCompanyPhones.length > 1 && (
+                        <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
+                          <span className="text-[10px] text-[#64748B] font-semibold">
+                            Company numbers:
+                          </span>
+                          {selectedCompanyPhones.map((num) => (
+                            <button
+                              key={num}
+                              type="button"
+                              onClick={() => setFormData((prev) => ({ ...prev, mobile: num }))}
+                              className={`px-2 py-0.5 rounded-md font-mono text-[11px] border transition cursor-pointer ${
+                                formData.mobile.trim() === num
+                                  ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                                  : 'bg-[#F8FAFC] text-[#334155] border-[#CBD5E1] hover:border-[#2563EB]'
+                              }`}
+                            >
+                              {num}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>

@@ -4,7 +4,12 @@ import { useAuth } from '../context/AuthContext';
 import { Project, Salesperson, CompanyRecord } from '../types';
 import { formatAED } from '../utils/commercialUtils';
 import { formatDateDDMMYYYY, calculateDiffDays } from '../utils/dateUtils';
-import { isCompanyMatch, toCompanyCanonicalKey } from '../utils/companyUtils';
+import {
+  isCompanyMatch,
+  toCompanyCanonicalKey,
+  getCompanyAllPhones,
+  parseMultiplePhones,
+} from '../utils/companyUtils';
 import {
   Users,
   Briefcase,
@@ -28,18 +33,21 @@ import {
   Layers,
   ArrowUpDown,
   Building2,
+  Upload,
 } from 'lucide-react';
 
 interface SalesCustomersViewProps {
   onViewProject: (project: Project) => void;
   onEditProject?: (project: Project) => void;
   onCopyProject?: (project: Project) => void;
+  onOpenCompanyImport?: () => void;
 }
 
 export const SalesCustomersView: React.FC<SalesCustomersViewProps> = ({
   onViewProject,
   onEditProject,
   onCopyProject,
+  onOpenCompanyImport,
 }) => {
   const {
     projects,
@@ -93,6 +101,8 @@ export const SalesCustomersView: React.FC<SalesCustomersViewProps> = ({
   const [compSalespersonId, setCompSalespersonId] = useState('');
   const [compContactPerson, setCompContactPerson] = useState('');
   const [compMobile, setCompMobile] = useState('');
+  const [compAdditionalMobiles, setCompAdditionalMobiles] = useState<string[]>([]);
+  const [compNewExtraMobile, setCompNewExtraMobile] = useState('');
   const [compEmail, setCompEmail] = useState('');
   const [compRemarks, setCompRemarks] = useState('');
   const [compSubmitting, setCompSubmitting] = useState(false);
@@ -307,6 +317,8 @@ export const SalesCustomersView: React.FC<SalesCustomersViewProps> = ({
     setCompSalespersonId(activeSalespersons[0]?.id || '');
     setCompContactPerson('');
     setCompMobile('');
+    setCompAdditionalMobiles([]);
+    setCompNewExtraMobile('');
     setCompEmail('');
     setCompRemarks('');
     setCompError(null);
@@ -319,11 +331,31 @@ export const SalesCustomersView: React.FC<SalesCustomersViewProps> = ({
     setCompName(comp.companyName);
     setCompSalespersonId(comp.defaultSalespersonId);
     setCompContactPerson(comp.contactPerson || '');
-    setCompMobile(comp.mobile || '');
+    const allPhones = getCompanyAllPhones(comp);
+    setCompMobile(allPhones[0] || comp.mobile || '');
+    setCompAdditionalMobiles(allPhones.slice(1));
+    setCompNewExtraMobile('');
     setCompEmail(comp.email || '');
     setCompRemarks(comp.remarks || '');
     setCompError(null);
     setCompModalOpen(true);
+  };
+
+  const handleAddCompExtraMobile = () => {
+    const parsed = parseMultiplePhones(compNewExtraMobile);
+    if (parsed.all.length === 0) return;
+    setCompAdditionalMobiles((prev) => {
+      const existing = new Set([compMobile.trim(), ...prev].filter(Boolean));
+      const next = [...prev];
+      for (const num of parsed.all) {
+        if (!existing.has(num)) {
+          next.push(num);
+          existing.add(num);
+        }
+      }
+      return next;
+    });
+    setCompNewExtraMobile('');
   };
 
   const handleSaveCompany = async (e: React.FormEvent) => {
@@ -340,6 +372,15 @@ export const SalesCustomersView: React.FC<SalesCustomersViewProps> = ({
     const assignedSp = salespersons.find((s) => s.id === compSalespersonId);
     const spName = assignedSp ? assignedSp.name : 'Unknown';
 
+    const parsedPrimary = parseMultiplePhones(compMobile);
+    const parsedPendingExtra = parseMultiplePhones(compNewExtraMobile);
+    const primaryMobile = parsedPrimary.primary || compMobile.trim();
+    const combinedAdditional = [
+      ...parsedPrimary.additional,
+      ...compAdditionalMobiles,
+      ...parsedPendingExtra.all,
+    ].filter((num) => num && num !== primaryMobile);
+
     setCompSubmitting(true);
     setCompError(null);
     try {
@@ -349,7 +390,8 @@ export const SalesCustomersView: React.FC<SalesCustomersViewProps> = ({
           defaultSalespersonId: compSalespersonId,
           defaultSalespersonName: spName,
           contactPerson: compContactPerson.trim(),
-          mobile: compMobile.trim(),
+          mobile: primaryMobile,
+          additionalMobiles: combinedAdditional,
           email: compEmail.trim(),
           remarks: compRemarks.trim(),
         });
@@ -359,7 +401,8 @@ export const SalesCustomersView: React.FC<SalesCustomersViewProps> = ({
           defaultSalespersonId: compSalespersonId,
           defaultSalespersonName: spName,
           contactPerson: compContactPerson.trim(),
-          mobile: compMobile.trim(),
+          mobile: primaryMobile,
+          additionalMobiles: combinedAdditional,
           email: compEmail.trim(),
           remarks: compRemarks.trim(),
         });
@@ -1049,13 +1092,25 @@ export const SalesCustomersView: React.FC<SalesCustomersViewProps> = ({
                 Assigning a salesperson to a company automatically links it across all its projects, unless manually customized on the project page.
               </p>
             </div>
-            <button
-              onClick={handleOpenAddCompany}
-              className="px-3.5 py-1.5 bg-[#2563EB] hover:bg-blue-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-xs transition cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add New Company Customer</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {onOpenCompanyImport && (
+                <button
+                  type="button"
+                  onClick={onOpenCompanyImport}
+                  className="px-3 py-1.5 bg-white border border-[#CBD5E1] hover:bg-[#F8FAFC] text-[#0F172A] rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition cursor-pointer whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5 text-[#2563EB]" />
+                  <span>Import Companies</span>
+                </button>
+              )}
+              <button
+                onClick={handleOpenAddCompany}
+                className="px-3.5 py-1.5 bg-[#2563EB] hover:bg-blue-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add New Company Customer</span>
+              </button>
+            </div>
           </div>
 
           <div className="bg-white rounded-xl border border-[#E4E7EC] shadow-2xs overflow-hidden">
@@ -1119,9 +1174,25 @@ export const SalesCustomersView: React.FC<SalesCustomersViewProps> = ({
                           </td>
 
                           {/* Mobile & Email */}
-                          <td className="py-2.5 px-3 text-[11px] font-mono text-[#475467]">
-                            <div>{c.mobile || '—'}</div>
-                            <div className="text-[#667085] font-sans">{c.email || ''}</div>
+                          <td className="py-2.5 px-3 text-[11px] font-mono tabular-nums text-[#475467]">
+                            {(() => {
+                              const allPhones = getCompanyAllPhones(c);
+                              const primary = allPhones[0] || c.mobile || '';
+                              const extras = allPhones.slice(1);
+                              return (
+                                <div title={allPhones.join(' / ')}>
+                                  <div className="flex items-center gap-1.5">
+                                    <span>{primary || '—'}</span>
+                                    {extras.length > 0 && (
+                                      <span className="font-sans text-[10px] font-semibold text-[#2563EB]">
+                                        +{extras.length} more
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[#667085] font-sans">{c.email || ''}</div>
+                                </div>
+                              );
+                            })()}
                           </td>
 
                           {/* Projects Count */}
@@ -1396,15 +1467,64 @@ export const SalesCustomersView: React.FC<SalesCustomersViewProps> = ({
                 </div>
                 <div>
                   <label className="block font-semibold text-[#344054] mb-1">
-                    Mobile Number
+                    Primary Mobile Number
                   </label>
                   <input
                     type="text"
                     value={compMobile}
                     onChange={(e) => setCompMobile(e.target.value)}
-                    placeholder="e.g. 050-1234567"
+                    placeholder="e.g. 0501011657"
                     className="w-full px-3 py-2 bg-white border border-[#D0D5DD] rounded-lg text-xs font-mono text-[#172033] focus:outline-none focus:border-[#2563EB]"
                   />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block font-semibold text-[#344054]">
+                  Additional Phone Numbers
+                </label>
+                {compAdditionalMobiles.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {compAdditionalMobiles.map((num, idx) => (
+                      <div
+                        key={`${num}-${idx}`}
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-[#F8FAFC] border border-[#D0D5DD] rounded-md font-mono text-[11px] text-[#172033]"
+                      >
+                        <span>{num}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCompAdditionalMobiles((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-[#667085] hover:text-[#DC2626] cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={compNewExtraMobile}
+                    onChange={(e) => setCompNewExtraMobile(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCompExtraMobile();
+                      }
+                    }}
+                    placeholder="Add number or paste e.g. 0569934694/0545613877"
+                    className="flex-1 px-3 py-1.5 bg-white border border-[#D0D5DD] rounded-lg text-xs font-mono text-[#172033] focus:outline-none focus:border-[#2563EB]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCompExtraMobile}
+                    className="px-3 py-1.5 bg-[#F2F4F7] hover:bg-[#E4E7EC] text-[#344054] font-semibold rounded-lg text-xs transition cursor-pointer whitespace-nowrap"
+                  >
+                    + Add
+                  </button>
                 </div>
               </div>
 

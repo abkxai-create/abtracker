@@ -7,6 +7,7 @@ import {
   PaymentStatus,
   PaymentMethod,
   PaymentReceipt,
+  RentalPeriod,
   ScaffoldingType,
   SalespersonAssignmentType,
 } from '../types';
@@ -136,9 +137,12 @@ export const ProjectDetailsModal: React.FC<ProjectDetailsModalProps> = ({
   const [actionSuccessMsg, setActionSuccessMsg] = useState<string | null>(null);
   const [actionErrorMsg, setActionErrorMsg] = useState<string | null>(null);
 
-  // Quick Extension custom dialog state
+  // Quick Extension inline panel state (supports both preset & custom cycles with rent amount)
   const [showCustomExtend, setShowCustomExtend] = useState(false);
+  const [extendPresetLabel, setExtendPresetLabel] = useState<string>('Custom');
   const [customExtendDays, setCustomExtendDays] = useState<number>(30);
+  const [customExtendRentAmount, setCustomExtendRentAmount] = useState<string>('');
+  const [isExtendRentManuallyEdited, setIsExtendRentManuallyEdited] = useState(false);
 
   // Quick Note inline state
   const [showQuickNote, setShowQuickNote] = useState(false);
@@ -157,6 +161,9 @@ export const ProjectDetailsModal: React.FC<ProjectDetailsModalProps> = ({
       const val = currentProject.nextMonthRental ?? currentProject.monthlyPaymentAmount;
       setNextMonthRentalInput(val ? String(val) : '');
     }
+    setShowCustomExtend(false);
+    setExtendPresetLabel('Custom');
+    setIsExtendRentManuallyEdited(false);
   }, [currentProject?.id, currentProject?.nextMonthRental, currentProject?.monthlyPaymentAmount]);
 
   // New follow-up state (Tab 2)
@@ -367,6 +374,15 @@ export const ProjectDetailsModal: React.FC<ProjectDetailsModalProps> = ({
         finalStatus = 'EXTENDED';
       }
 
+      const prevBaseRental =
+        currentProject.originalRentalAmount !== undefined && currentProject.originalRentalAmount !== null
+          ? Number(currentProject.originalRentalAmount)
+          : Number(currentProject.contractAmount || 0);
+      const financialExtensionFieldsChanged =
+        Math.abs(baseRental - prevBaseRental) > 0.001 ||
+        extDays !== Number(currentProject.extensionDays || 0) ||
+        Math.abs(extRental - Number(currentProject.extensionRentalAmount || 0)) > 0.001;
+
       const updates: Partial<Project> = {
         company: editFormData.company.trim(),
         projectReference: editFormData.projectReference.trim(),
@@ -379,6 +395,11 @@ export const ProjectDetailsModal: React.FC<ProjectDetailsModalProps> = ({
         contractAmount: totalContract,
         extensionDays: extDays,
         extensionRentalAmount: extRental,
+        ...(extDays === 0 && extRental === 0
+          ? { rentalPeriods: [] }
+          : financialExtensionFieldsChanged
+          ? { rentalPeriods: [] }
+          : {}),
         nextMonthRental: Number(editFormData.nextMonthRental) || 0,
         monthlyPaymentAmount: Number(editFormData.nextMonthRental) || 0,
         paymentTerms: editFormData.paymentTerms.trim() || undefined,
@@ -570,10 +591,96 @@ export const ProjectDetailsModal: React.FC<ProjectDetailsModalProps> = ({
     }
   };
 
-  // GEMINI SUGGESTION 1: Quick Hire Extension (+7, +15, +30, or Custom Days)
-  const handleExtendHirePeriod = async (daysToAdd: number) => {
+  // Compute suggested rent amount (AED) for an extended cycle based on monthly rate or pro-rata daily rate
+  const getSuggestedExtendRent = (days: number, presetMonths?: number): number => {
+    if (!currentProject || days <= 0) return 0;
+
+    const isStoneCroft =
+      currentProject.projectCode === 'PRJ-0076' ||
+      (currentProject.company && currentProject.company.toUpperCase().includes('STONE CROFT'));
+    const isAlFakher =
+      currentProject.projectCode === 'PRJ-0032' ||
+      (currentProject.company && currentProject.company.toUpperCase().includes('AL FAKHER'));
+
+    const configuredMonthlyRate = Number(
+      currentProject.nextMonthRental ?? currentProject.monthlyPaymentAmount ?? (isAlFakher ? 3412.5 : 0)
+    );
+
+    if (configuredMonthlyRate > 0) {
+      if (presetMonths && presetMonths > 0) {
+        return Math.round(configuredMonthlyRate * presetMonths * 100) / 100;
+      }
+      if (days === 30) return Math.round(configuredMonthlyRate * 100) / 100;
+      if (days === 60) return Math.round(configuredMonthlyRate * 2 * 100) / 100;
+      if (days === 90) return Math.round(configuredMonthlyRate * 3 * 100) / 100;
+      return Math.round((configuredMonthlyRate / 30) * days * 100) / 100;
+    }
+
+    const prevExtDays = Number(currentProject.extensionDays || 0);
+    const origDays = Number(
+      currentProject.originalHirePeriodDays ||
+        (prevExtDays > 0 && currentProject.hirePeriodDays
+          ? Math.max(1, currentProject.hirePeriodDays - prevExtDays)
+          : isStoneCroft
+          ? 20
+          : currentProject.hirePeriodDays || 30)
+    );
+    const origRental = Number(
+      currentProject.originalRentalAmount !== undefined && currentProject.originalRentalAmount !== null
+        ? currentProject.originalRentalAmount
+        : isStoneCroft
+        ? 2940
+        : currentProject.contractAmount || 0
+    );
+
+    let dailyRate = 0;
+    if (isStoneCroft) {
+      dailyRate = 63;
+    } else if (currentProject.extensionRentalAmount && prevExtDays > 0) {
+      dailyRate = currentProject.extensionRentalAmount / prevExtDays;
+    } else if (origDays > 0) {
+      dailyRate = origRental / origDays;
+    }
+
+    return Math.round(days * dailyRate * 100) / 100;
+  };
+
+  // Open or toggle the inline Extend Rental Cycle bar pre-filled with days & suggested cycle rent
+  const openExtendCyclePanel = (days: number, presetLabel: string, presetMonths?: number) => {
+    if (showCustomExtend && extendPresetLabel === presetLabel) {
+      setShowCustomExtend(false);
+      return;
+    }
+    const suggested = getSuggestedExtendRent(days, presetMonths);
+    setExtendPresetLabel(presetLabel);
+    setCustomExtendDays(days);
+    setCustomExtendRentAmount(String(suggested));
+    setIsExtendRentManuallyEdited(false);
+    setShowCustomExtend(true);
+    setActionErrorMsg(null);
+  };
+
+  // Quick Hire Extension with explicit Rent Amount for the Extended Cycle
+  const handleExtendHirePeriod = async (daysToAdd: number, customRentOverride?: number) => {
     if (!currentProject || !isAdmin) return;
-    if (daysToAdd <= 0) return;
+    if (!daysToAdd || daysToAdd <= 0) {
+      setActionErrorMsg('Please enter a valid number of days to extend (at least 1 day).');
+      return;
+    }
+
+    const parsedCycleRent =
+      customRentOverride !== undefined
+        ? Number(customRentOverride)
+        : customExtendRentAmount.trim() === ''
+        ? 0
+        : Number(customExtendRentAmount);
+
+    if (Number.isNaN(parsedCycleRent) || parsedCycleRent < 0) {
+      setActionErrorMsg('Please enter a valid rent amount (AED 0 or greater) for the extended cycle.');
+      return;
+    }
+
+    const cycleRentAmount = Math.round(parsedCycleRent * 100) / 100;
 
     setUpdatingAction(`extend-${daysToAdd}`);
     setActionErrorMsg(null);
@@ -591,123 +698,144 @@ export const ProjectDetailsModal: React.FC<ProjectDetailsModalProps> = ({
         currentProject.dueDate ||
         calculateDueDate(currentProject.deliveryDate, Number(currentProject.hirePeriodDays || 30));
 
-      // 2. Check if this is an ongoing monthly recurring rental project
-      const monthlyRate = Number(
+      const configuredMonthlyRate = Number(
         currentProject.nextMonthRental ?? currentProject.monthlyPaymentAmount ?? (isAlFakher ? 3412.5 : 0)
       );
-      const isRecurring = monthlyRate > 0;
 
-      if (isRecurring) {
-        // User Rule: "also extend should be month not 30 days"
-        // For monthly recurring projects, extending adds monthly cycle(s) to the recurring hire schedule.
-        const monthsToAdd = Math.max(1, Math.round(daysToAdd / 30));
-        const currentMonths = Number(
-          currentProject.hirePeriodMonths ||
-            (isAlFakher ? 15 : Math.max(1, Math.round(Number(currentProject.hirePeriodDays || 30) / 30)))
+      // 2. Build / preserve explicit per-cycle RentalPeriods so each extended cycle retains its exact rent amount
+      let existingPeriods: RentalPeriod[] = [];
+
+      if (Array.isArray(currentProject.rentalPeriods) && currentProject.rentalPeriods.length > 0) {
+        existingPeriods = currentProject.rentalPeriods.map((p) => ({ ...p }));
+      } else if (financials.hasExtension && financials.rentalPeriods && financials.rentalPeriods.length > 0) {
+        existingPeriods = financials.rentalPeriods.map((p) => ({ ...p }));
+      } else if (
+        !financials.hasExtension &&
+        financials.paymentSchedule &&
+        financials.paymentSchedule.length > 1
+      ) {
+        // Seed from existing multi-month recurring schedule before appending the custom-priced extension cycle
+        const scheduleItems = financials.paymentSchedule;
+        existingPeriods = scheduleItems.map((item, idx) => {
+          const itemDays = Number(item.durationDays || 30);
+          const nextItem = scheduleItems[idx + 1];
+          const periodEnd = nextItem
+            ? addDaysToDate(nextItem.dueDate, -1)
+            : idx === scheduleItems.length - 1
+            ? existingDueDate
+            : addDaysToDate(item.dueDate, itemDays);
+          return {
+            id: `${currentProject.id}-period-${idx + 1}`,
+            periodType: idx === 0 ? 'ORIGINAL' : 'MONTHLY',
+            startDate: item.dueDate,
+            endDate: periodEnd,
+            durationDays: itemDays,
+            amount: Number(item.expectedAmount || 0),
+            label: idx === 0 ? `Original Hire (${itemDays} Days)` : `Month ${idx + 1} (${item.monthLabel})`,
+            status: item.status,
+          };
+        });
+      } else {
+        // Single original hire period (e.g. 31 Days @ AED 1,300)
+        const prevExtDays = Number(currentProject.extensionDays || 0);
+        const origDays = Number(
+          currentProject.originalHirePeriodDays ||
+            (prevExtDays > 0 && currentProject.hirePeriodDays
+              ? Math.max(1, currentProject.hirePeriodDays - prevExtDays)
+              : isStoneCroft
+              ? 20
+              : currentProject.hirePeriodDays || 30)
         );
-        const newTotalMonths = currentMonths + monthsToAdd;
-        const newTotalHireDays = newTotalMonths * 30;
-        const newDueDate = calculateExtendedDueDate(existingDueDate, monthsToAdd * 30);
-
-        const month1Base = Number(
+        const origRental = Number(
           currentProject.originalRentalAmount !== undefined && currentProject.originalRentalAmount !== null
             ? currentProject.originalRentalAmount
-            : isAlFakher
-            ? 7875
-            : monthlyRate
+            : isStoneCroft
+            ? 2940
+            : currentProject.contractAmount || 0
         );
+        const deliveryStart =
+          currentProject.deliveryDate || currentProject.paymentCommencementDate || toInputDateFormat(new Date());
 
-        // Total contract = Month 1 Base + (newTotalMonths - 1) * monthlyRate
-        const newTotalContract = month1Base + (newTotalMonths - 1) * monthlyRate;
-
-        await updateProject(
-          currentProject.id,
+        existingPeriods = [
           {
-            originalRentalAmount: month1Base,
-            hirePeriodMonths: newTotalMonths,
-            hirePeriodDays: newTotalHireDays,
-            nextMonthRental: monthlyRate, // PRESERVE RECURRING RATE!
-            monthlyPaymentAmount: monthlyRate,
-            contractAmount: newTotalContract,
-            extensionDays: 0,
-            extensionRentalAmount: 0,
-            dueDate: newDueDate,
-            projectStatus: 'EXTENDED',
-            isDueDateOverridden: false,
+            id: `${currentProject.id}-period-orig`,
+            periodType: 'ORIGINAL',
+            startDate: deliveryStart,
+            endDate: existingDueDate,
+            durationDays: origDays,
+            amount: origRental,
+            label: `Original Hire (${origDays} Days)`,
+            status: 'PENDING',
           },
-          `Extended recurring monthly rental by +${monthsToAdd} Month(s) @ AED ${formatAED(monthlyRate)}/mo (Total: ${newTotalMonths} Months, Due: ${formatDateDDMMYYYY(newDueDate)}, Contract: AED ${formatAED(newTotalContract)})`
-        );
-
-        setShowCustomExtend(false);
-        flashSuccess(
-          `Extended recurring rental by +${monthsToAdd} Month(s)! Total: ${newTotalMonths} Months • New Due Date: ${formatDateDDMMYYYY(newDueDate)}`
-        );
-        return;
+        ];
       }
 
-      const prevExtDays = Number(currentProject.extensionDays || 0);
-
-      // 3. Fixed-Term Rental Extension: Original hire period and original due date
-      const origDays = Number(
-        currentProject.originalHirePeriodDays ||
-          (prevExtDays > 0 && currentProject.hirePeriodDays
-            ? Math.max(1, currentProject.hirePeriodDays - prevExtDays)
-            : isStoneCroft
-            ? 20
-            : currentProject.hirePeriodDays || 30)
-      );
-
-      const origDueDate =
-        currentProject.originalDueDate ||
-        (prevExtDays > 0 ? addDaysToDate(existingDueDate, -prevExtDays) : existingDueDate);
-
-      const origRental = Number(
-        currentProject.originalRentalAmount !== undefined
-          ? currentProject.originalRentalAmount
-          : isStoneCroft
-          ? 2940
-          : currentProject.contractAmount || 0
-      );
-
-      // 4. Extension Days & Totals
-      const newExtDays = prevExtDays + daysToAdd;
-      const totalHirePeriod = calculateTotalHireDays(origDays, newExtDays);
+      // 3. Append the new Extended Cycle with its explicit rent amount
+      const nextCycleNumber = existingPeriods.filter((p) => p.periodType === 'EXTENSION').length + 1;
+      const cycleStartDate = addDaysToDate(existingDueDate, 1);
       const newDueDate = calculateExtendedDueDate(existingDueDate, daysToAdd);
 
-      let dailyRate = 0;
-      if (isStoneCroft) {
-        dailyRate = 63;
-      } else if (currentProject.extensionRentalAmount && prevExtDays > 0) {
-        dailyRate = currentProject.extensionRentalAmount / prevExtDays;
-      } else if (origDays > 0) {
-        dailyRate = origRental / origDays;
-      }
+      const newExtensionPeriod: RentalPeriod = {
+        id: `${currentProject.id}-ext-${Date.now()}`,
+        periodType: 'EXTENSION',
+        startDate: cycleStartDate,
+        endDate: newDueDate,
+        durationDays: daysToAdd,
+        amount: cycleRentAmount,
+        label: `Extension Cycle ${nextCycleNumber} (${daysToAdd} Days)`,
+        status: 'PENDING',
+      };
 
-      const prevExtRental = Number(currentProject.extensionRentalAmount || 0);
-      const addedExtRental = Math.round(daysToAdd * dailyRate * 100) / 100;
-      const newExtRental = prevExtRental > 0 ? prevExtRental + addedExtRental : (isStoneCroft && newExtDays === 7 ? 441 : addedExtRental);
-      const newTotalContract = origRental + newExtRental;
+      const updatedPeriods: RentalPeriod[] = [...existingPeriods, newExtensionPeriod];
+
+      // 4. Aggregate totals cleanly across all periods
+      const origPeriods = updatedPeriods.filter((p) => p.periodType !== 'EXTENSION');
+      const extPeriods = updatedPeriods.filter((p) => p.periodType === 'EXTENSION');
+
+      const totalOrigDays =
+        origPeriods.reduce((sum, p) => sum + Number(p.durationDays || 0), 0) ||
+        Number(currentProject.originalHirePeriodDays || currentProject.hirePeriodDays || 30);
+      const totalOrigRental =
+        Math.round(origPeriods.reduce((sum, p) => sum + Number(p.amount || 0), 0) * 100) / 100;
+      const totalExtDays = extPeriods.reduce((sum, p) => sum + Number(p.durationDays || 0), 0);
+      const totalExtRental =
+        Math.round(extPeriods.reduce((sum, p) => sum + Number(p.amount || 0), 0) * 100) / 100;
+
+      const totalHirePeriod = calculateTotalHireDays(totalOrigDays, totalExtDays);
+      const newTotalContract = Math.round((totalOrigRental + totalExtRental) * 100) / 100;
+      const origDueDate =
+        origPeriods[origPeriods.length - 1]?.endDate ||
+        currentProject.originalDueDate ||
+        existingDueDate;
 
       await updateProject(
         currentProject.id,
         {
-          originalHirePeriodDays: origDays,
+          originalHirePeriodDays: totalOrigDays,
           originalDueDate: origDueDate,
-          originalRentalAmount: origRental,
-          extensionDays: newExtDays,
-          extensionRentalAmount: newExtRental,
+          originalRentalAmount: totalOrigRental,
+          extensionDays: totalExtDays,
+          extensionRentalAmount: totalExtRental,
+          rentalPeriods: updatedPeriods,
           contractAmount: newTotalContract,
           hirePeriodDays: totalHirePeriod,
           dueDate: newDueDate,
           projectStatus: 'EXTENDED',
           isDueDateOverridden: false,
+          ...(configuredMonthlyRate > 0
+            ? {
+                nextMonthRental: configuredMonthlyRate,
+                monthlyPaymentAmount: configuredMonthlyRate,
+              }
+            : {}),
         },
-        `Extended rental by +${daysToAdd} days (Original: ${origDays}d Due ${formatDateDDMMYYYY(origDueDate)}, Extension: ${newExtDays}d @ AED ${newExtRental}, Total: ${totalHirePeriod}d Due ${formatDateDDMMYYYY(newDueDate)})`
+        `Extended rental (Cycle ${nextCycleNumber}) by +${daysToAdd} days @ ${formatAED(cycleRentAmount)} (New Due: ${formatDateDDMMYYYY(newDueDate)}, Total Hire: ${totalHirePeriod}d, Total Contract: ${formatAED(newTotalContract)})`
       );
 
       setShowCustomExtend(false);
+      setIsExtendRentManuallyEdited(false);
       flashSuccess(
-        `Extended rental by +${daysToAdd} days! Total: ${totalHirePeriod} Days • New Due Date: ${formatDateDDMMYYYY(newDueDate)}`
+        `Extended by +${daysToAdd} days (${formatAED(cycleRentAmount)} for extended cycle) • Total: ${totalHirePeriod} Days • New Due: ${formatDateDDMMYYYY(newDueDate)} • Contract: ${formatAED(newTotalContract)}`
       );
     } catch (err: any) {
       setActionErrorMsg(err.message || 'Failed to extend hire period');
@@ -1852,36 +1980,48 @@ export const ProjectDetailsModal: React.FC<ProjectDetailsModalProps> = ({
                           <button
                             type="button"
                             disabled={updatingAction !== null || isReturned}
-                            onClick={() => handleExtendHirePeriod(30)}
-                            className="px-2 py-1 bg-white border border-[#D1D5DB] hover:border-[#2563EB] hover:text-[#2563EB] text-[#374151] font-medium rounded-md text-xs transition cursor-pointer shadow-2xs disabled:opacity-40"
-                            title="Extend recurring monthly hire by 1 month"
+                            onClick={() => openExtendCyclePanel(30, '+1 Month', 1)}
+                            className={`px-2 py-1 font-medium rounded-md text-xs transition cursor-pointer border shadow-2xs disabled:opacity-40 ${
+                              showCustomExtend && extendPresetLabel === '+1 Month'
+                                ? 'bg-[#EFF6FF] border-[#2563EB] text-[#2563EB]'
+                                : 'bg-white border-[#D1D5DB] hover:border-[#2563EB] hover:text-[#2563EB] text-[#374151]'
+                            }`}
+                            title="Extend rental by 1 month and set extended cycle rent amount"
                           >
                             +1 Month
                           </button>
                           <button
                             type="button"
                             disabled={updatingAction !== null || isReturned}
-                            onClick={() => handleExtendHirePeriod(60)}
-                            className="px-2 py-1 bg-white border border-[#D1D5DB] hover:border-[#2563EB] hover:text-[#2563EB] text-[#374151] font-medium rounded-md text-xs transition cursor-pointer shadow-2xs disabled:opacity-40"
-                            title="Extend recurring monthly hire by 2 months"
+                            onClick={() => openExtendCyclePanel(60, '+2 Months', 2)}
+                            className={`px-2 py-1 font-medium rounded-md text-xs transition cursor-pointer border shadow-2xs disabled:opacity-40 ${
+                              showCustomExtend && extendPresetLabel === '+2 Months'
+                                ? 'bg-[#EFF6FF] border-[#2563EB] text-[#2563EB]'
+                                : 'bg-white border-[#D1D5DB] hover:border-[#2563EB] hover:text-[#2563EB] text-[#374151]'
+                            }`}
+                            title="Extend rental by 2 months and set extended cycle rent amount"
                           >
                             +2 Months
                           </button>
                           <button
                             type="button"
                             disabled={updatingAction !== null || isReturned}
-                            onClick={() => handleExtendHirePeriod(90)}
-                            className="px-2 py-1 bg-white border border-[#D1D5DB] hover:border-[#2563EB] hover:text-[#2563EB] text-[#374151] font-medium rounded-md text-xs transition cursor-pointer shadow-2xs disabled:opacity-40"
-                            title="Extend recurring monthly hire by 3 months"
+                            onClick={() => openExtendCyclePanel(90, '+3 Months', 3)}
+                            className={`px-2 py-1 font-medium rounded-md text-xs transition cursor-pointer border shadow-2xs disabled:opacity-40 ${
+                              showCustomExtend && extendPresetLabel === '+3 Months'
+                                ? 'bg-[#EFF6FF] border-[#2563EB] text-[#2563EB]'
+                                : 'bg-white border-[#D1D5DB] hover:border-[#2563EB] hover:text-[#2563EB] text-[#374151]'
+                            }`}
+                            title="Extend rental by 3 months and set extended cycle rent amount"
                           >
                             +3 Months
                           </button>
                           <button
                             type="button"
                             disabled={updatingAction !== null || isReturned}
-                            onClick={() => setShowCustomExtend(!showCustomExtend)}
+                            onClick={() => openExtendCyclePanel(customExtendDays || 30, 'Custom')}
                             className={`px-2 py-1 font-medium rounded-md text-xs transition cursor-pointer border disabled:opacity-40 ${
-                              showCustomExtend
+                              showCustomExtend && extendPresetLabel === 'Custom'
                                 ? 'bg-[#EFF6FF] border-[#2563EB] text-[#2563EB]'
                                 : 'bg-white text-[#374151] border-[#D1D5DB] hover:bg-[#F9FAFB]'
                             }`}
@@ -1894,36 +2034,48 @@ export const ProjectDetailsModal: React.FC<ProjectDetailsModalProps> = ({
                           <button
                             type="button"
                             disabled={updatingAction !== null || isReturned}
-                            onClick={() => handleExtendHirePeriod(7)}
-                            className="px-2 py-1 bg-white border border-[#D1D5DB] hover:border-[#2563EB] hover:text-[#2563EB] text-[#374151] font-medium rounded-md text-xs transition cursor-pointer shadow-2xs disabled:opacity-40"
-                            title="Extend by 7 days"
+                            onClick={() => openExtendCyclePanel(7, '+7 Days')}
+                            className={`px-2 py-1 font-medium rounded-md text-xs transition cursor-pointer border shadow-2xs disabled:opacity-40 ${
+                              showCustomExtend && extendPresetLabel === '+7 Days'
+                                ? 'bg-[#EFF6FF] border-[#2563EB] text-[#2563EB]'
+                                : 'bg-white border-[#D1D5DB] hover:border-[#2563EB] hover:text-[#2563EB] text-[#374151]'
+                            }`}
+                            title="Extend by 7 days and set extended cycle rent amount"
                           >
                             +7 Days
                           </button>
                           <button
                             type="button"
                             disabled={updatingAction !== null || isReturned}
-                            onClick={() => handleExtendHirePeriod(15)}
-                            className="px-2 py-1 bg-white border border-[#D1D5DB] hover:border-[#2563EB] hover:text-[#2563EB] text-[#374151] font-medium rounded-md text-xs transition cursor-pointer shadow-2xs disabled:opacity-40"
-                            title="Extend by 15 days"
+                            onClick={() => openExtendCyclePanel(15, '+15 Days')}
+                            className={`px-2 py-1 font-medium rounded-md text-xs transition cursor-pointer border shadow-2xs disabled:opacity-40 ${
+                              showCustomExtend && extendPresetLabel === '+15 Days'
+                                ? 'bg-[#EFF6FF] border-[#2563EB] text-[#2563EB]'
+                                : 'bg-white border-[#D1D5DB] hover:border-[#2563EB] hover:text-[#2563EB] text-[#374151]'
+                            }`}
+                            title="Extend by 15 days and set extended cycle rent amount"
                           >
                             +15 Days
                           </button>
                           <button
                             type="button"
                             disabled={updatingAction !== null || isReturned}
-                            onClick={() => handleExtendHirePeriod(30)}
-                            className="px-2 py-1 bg-white border border-[#D1D5DB] hover:border-[#2563EB] hover:text-[#2563EB] text-[#374151] font-medium rounded-md text-xs transition cursor-pointer shadow-2xs disabled:opacity-40"
-                            title="Extend by 30 days"
+                            onClick={() => openExtendCyclePanel(30, '+30 Days')}
+                            className={`px-2 py-1 font-medium rounded-md text-xs transition cursor-pointer border shadow-2xs disabled:opacity-40 ${
+                              showCustomExtend && extendPresetLabel === '+30 Days'
+                                ? 'bg-[#EFF6FF] border-[#2563EB] text-[#2563EB]'
+                                : 'bg-white border-[#D1D5DB] hover:border-[#2563EB] hover:text-[#2563EB] text-[#374151]'
+                            }`}
+                            title="Extend by 30 days and set extended cycle rent amount"
                           >
                             +30 Days
                           </button>
                           <button
                             type="button"
                             disabled={updatingAction !== null || isReturned}
-                            onClick={() => setShowCustomExtend(!showCustomExtend)}
+                            onClick={() => openExtendCyclePanel(customExtendDays || 30, 'Custom')}
                             className={`px-2 py-1 font-medium rounded-md text-xs transition cursor-pointer border disabled:opacity-40 ${
-                              showCustomExtend
+                              showCustomExtend && extendPresetLabel === 'Custom'
                                 ? 'bg-[#EFF6FF] border-[#2563EB] text-[#2563EB]'
                                 : 'bg-white text-[#374151] border-[#D1D5DB] hover:bg-[#F9FAFB]'
                             }`}
@@ -1935,48 +2087,169 @@ export const ProjectDetailsModal: React.FC<ProjectDetailsModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Inline Custom Extend Form */}
-                  {showCustomExtend && (
-                    <div className="pt-2 border-t border-[#E4E7EC] flex flex-wrap items-center gap-2.5 text-xs animate-in fade-in">
-                      <span className="font-medium text-[#374151]">Days to add:</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={365}
-                        value={customExtendDays}
-                        onChange={(e) => setCustomExtendDays(Number(e.target.value))}
-                        className="w-16 px-2 py-1 bg-white border border-[#D1D5DB] rounded-md text-xs font-bold text-[#111827] focus:outline-none focus:border-[#2563EB]"
-                      />
-                      <span className="text-[#6B7280]">
-                        New Due:{' '}
-                        <strong className="text-[#2563EB]">
-                          {formatDateDDMMYYYY(
-                            calculateExtendedDueDate(
-                              currentProject.dueDate,
-                              Number(customExtendDays || 0)
-                            )
-                          )}
-                        </strong>
-                        <span className="ml-1 text-[11px] text-[#6B7280]">
-                          ({(Number(currentProject.hirePeriodDays || 0) + Number(customExtendDays || 0))} Total Days)
-                        </span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleExtendHirePeriod(Number(customExtendDays))}
-                        className="px-2.5 py-1 bg-[#2563EB] hover:bg-blue-700 text-white font-medium rounded-md text-xs cursor-pointer shadow-2xs"
+                  {/* Inline Extend Rental Cycle Form (Days + Rent Amount for Extended Cycle) */}
+                  {showCustomExtend && (() => {
+                    const parsedDays = Math.max(0, Number(customExtendDays) || 0);
+                    const parsedRent = customExtendRentAmount.trim() === '' ? 0 : Number(customExtendRentAmount);
+                    const validRent = !Number.isNaN(parsedRent) && parsedRent >= 0 ? parsedRent : 0;
+                    const configuredMonthly = Number(
+                      currentProject.nextMonthRental ?? currentProject.monthlyPaymentAmount ?? 0
+                    );
+                    const proRataRent = getSuggestedExtendRent(parsedDays);
+                    const newTotalContractPreview = Math.round(((financials.contractAmount || 0) + validRent) * 100) / 100;
+
+                    return (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleExtendHirePeriod(parsedDays, validRent);
+                        }}
+                        className="pt-2.5 border-t border-[#E4E7EC] space-y-2.5 text-xs animate-in fade-in"
                       >
-                        Confirm
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowCustomExtend(false)}
-                        className="text-[#6B7280] hover:text-[#111827] text-xs cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  )}
+                        <div className="flex flex-wrap items-center gap-3">
+                          {/* Days to add */}
+                          <div className="flex items-center gap-1.5">
+                            <label className="font-semibold text-[#374151] whitespace-nowrap">
+                              Days to add:
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={365}
+                              required
+                              value={customExtendDays}
+                              onChange={(e) => {
+                                const nextDays = Number(e.target.value);
+                                setCustomExtendDays(nextDays);
+                                setExtendPresetLabel('Custom');
+                                if (!isExtendRentManuallyEdited && nextDays > 0) {
+                                  setCustomExtendRentAmount(String(getSuggestedExtendRent(nextDays)));
+                                }
+                              }}
+                              className="w-16 px-2 py-1 bg-white border border-[#D1D5DB] rounded-md text-xs font-bold font-mono tabular-nums text-[#111827] focus:outline-none focus:border-[#2563EB]"
+                            />
+                          </div>
+
+                          {/* Rent Amount for the Extended Cycle */}
+                          <div className="flex items-center gap-1.5">
+                            <label className="font-semibold text-[#374151] whitespace-nowrap">
+                              Extended Cycle Rent:
+                            </label>
+                            <div className="relative">
+                              <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-bold text-[#667085]">
+                                AED
+                              </span>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min={0}
+                                required
+                                value={customExtendRentAmount}
+                                onChange={(e) => {
+                                  setCustomExtendRentAmount(e.target.value);
+                                  setIsExtendRentManuallyEdited(true);
+                                }}
+                                placeholder="0.00"
+                                className="w-28 pl-8 pr-2 py-1 bg-white border border-[#2563EB] rounded-md text-xs font-bold font-mono tabular-nums text-[#111827] focus:outline-none focus:ring-1 focus:ring-[#2563EB]"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Quick Rate Presets */}
+                          <div className="flex flex-wrap items-center gap-1">
+                            {configuredMonthly > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCustomExtendRentAmount(String(configuredMonthly));
+                                  setIsExtendRentManuallyEdited(true);
+                                }}
+                                className="px-1.5 py-0.5 text-[10px] font-semibold bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] border border-[#BFDBFE] rounded cursor-pointer transition tabular-nums"
+                                title="Apply configured monthly rental rate"
+                              >
+                                Monthly ({formatAED(configuredMonthly)})
+                              </button>
+                            )}
+                            {proRataRent > 0 && Math.abs(proRataRent - configuredMonthly) > 0.01 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCustomExtendRentAmount(String(proRataRent));
+                                  setIsExtendRentManuallyEdited(true);
+                                }}
+                                className="px-1.5 py-0.5 text-[10px] font-semibold bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#475467] border border-[#D1D5DB] rounded cursor-pointer transition tabular-nums"
+                                title="Calculate pro-rata rent for entered days"
+                              >
+                                Pro-rata ({formatAED(proRataRent)})
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCustomExtendRentAmount('0');
+                                setIsExtendRentManuallyEdited(true);
+                              }}
+                              className="px-1.5 py-0.5 text-[10px] font-semibold bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#6B7280] border border-[#D1D5DB] rounded cursor-pointer transition"
+                              title="Set AED 0 for complimentary or grace extension"
+                            >
+                              AED 0
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Live Preview & Confirm Row */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F8FAFC] border border-[#E4E7EC] rounded-lg px-2.5 py-1.5">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#4B5563]">
+                            <span>
+                              New Due:{' '}
+                              <strong className="text-[#2563EB] font-mono tabular-nums">
+                                {formatDateDDMMYYYY(
+                                  calculateExtendedDueDate(currentProject.dueDate, parsedDays)
+                                )}
+                              </strong>{' '}
+                              <span className="text-[#6B7280] tabular-nums">
+                                ({Number(currentProject.hirePeriodDays || 0) + parsedDays} Total Days)
+                              </span>
+                            </span>
+                            <span className="text-[#CBD5E1]">|</span>
+                            <span>
+                              New Contract Total:{' '}
+                              <strong className="text-[#111827] font-mono tabular-nums">
+                                {formatAED(newTotalContractPreview)}
+                              </strong>{' '}
+                              <span className="text-[#B45309] font-semibold tabular-nums">
+                                (+{formatAED(validRent)} this cycle)
+                              </span>
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="submit"
+                              disabled={updatingAction !== null || parsedDays <= 0}
+                              className="px-3 py-1 bg-[#2563EB] hover:bg-blue-700 text-white font-semibold rounded-md text-xs cursor-pointer shadow-2xs disabled:opacity-50 inline-flex items-center gap-1"
+                            >
+                              {updatingAction?.startsWith('extend-') ? (
+                                <>
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                  <span>Extending...</span>
+                                </>
+                              ) : (
+                                <span>Confirm Extension</span>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setShowCustomExtend(false)}
+                              className="text-[#6B7280] hover:text-[#111827] text-xs font-medium cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      </form>
+                    );
+                  })()}
 
                   {/* EXTENSION RENTAL CHARGE (When extension active) OR MONTHLY RENTAL OPTION */}
                   <div className="pt-2.5 border-t border-[#E4E7EC] flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1986,7 +2259,11 @@ export const ProjectDetailsModal: React.FC<ProjectDetailsModalProps> = ({
                           Extension Rental:
                         </span>
                         <span className="font-bold text-xs text-[#B45309] bg-[#FEF3C7] px-2 py-0.5 rounded border border-[#FDE68A] tabular-nums">
-                          {formatAED(financials.extensionRentalAmount)} ({financials.extensionDays || 7} Days)
+                          {formatAED(financials.extensionRentalAmount)} ({financials.extensionDays || 7} Days
+                          {(currentProject.rentalPeriods?.filter((p) => p.periodType === 'EXTENSION').length || 0) > 1
+                            ? ` • ${currentProject.rentalPeriods!.filter((p) => p.periodType === 'EXTENSION').length} Cycles`
+                            : ''}
+                          )
                         </span>
                         <span className="text-[10px] text-[#6B7280]">
                           (Original Hire: {financials.originalHirePeriodDays || 20}d @ {formatAED(financials.originalRentalAmount)} • Total Contract Value: {formatAED(financials.contractAmount)})

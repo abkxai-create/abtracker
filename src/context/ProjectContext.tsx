@@ -5,6 +5,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  getDocs,
   writeBatch,
   onSnapshot,
   query,
@@ -19,6 +20,11 @@ import {
   ActivityAction,
   Salesperson,
   CompanyRecord,
+  CompanyImportRow,
+  CompanyImportProgress,
+  CompanyImportResult,
+  DataResetProgress,
+  DataResetResult,
   ProjectInvoice,
   PaymentReceipt,
   PaymentStatus,
@@ -48,6 +54,8 @@ import {
   toCompanyCanonicalKey,
   toCanonicalDisplayCompanyName,
   normalizeMobileNumber,
+  parseMultiplePhones,
+  mergeCompanyPhones,
   generateCanonicalCompanyId,
   isCompanyMatch,
   findCanonicalCompany as findCanonicalCompanyUtil,
@@ -200,9 +208,21 @@ interface ProjectContextType {
     companyName: string,
     mobile?: string,
     salespersonId?: string,
-    salespersonName?: string
+    salespersonName?: string,
+    additionalMobiles?: string[]
   ) => Promise<CompanyRecord>;
   updateCompany: (id: string, updates: Partial<CompanyRecord>) => Promise<void>;
+  bulkImportCompanies: (
+    rows: CompanyImportRow[],
+    options: {
+      duplicateMode: 'skip' | 'merge';
+      fallbackSalespersonId?: string;
+    },
+    onProgress?: (progress: CompanyImportProgress) => void
+  ) => Promise<CompanyImportResult>;
+  deleteAllCompaniesAndProjects: (
+    onProgress?: (progress: DataResetProgress) => void
+  ) => Promise<DataResetResult>;
   findCompanyByName: (name: string) => CompanyRecord | undefined;
   findCanonicalCompany: (name: string, mobile?: string) => CompanyRecord | undefined;
   checkDuplicateCompany: (name: string) => { isDuplicate: boolean; match?: CompanyRecord; similarity: number };
@@ -983,32 +1003,43 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     companyName: string,
     mobile?: string,
     salespersonId?: string,
-    salespersonName?: string
+    salespersonName?: string,
+    additionalMobiles?: string[]
   ): Promise<CompanyRecord> => {
     const trimmed = (companyName || '').trim();
     if (!trimmed) {
       throw new Error('Company name cannot be empty.');
     }
 
+    const incomingPhones = mergeCompanyPhones(mobile, additionalMobiles);
+
     // 1. Search existing canonical company in deduplicated list
-    const existing = findCanonicalCompanyUtil(trimmed, mobile, companies);
+    const existing = findCanonicalCompanyUtil(trimmed, incomingPhones.primary || mobile, companies);
     if (existing) {
-      // Enrich missing fields if new information was provided
       const updates: Partial<CompanyRecord> = {};
-      const normMob = normalizeMobileNumber(mobile);
-      if (!existing.mobile && mobile) {
-        updates.mobile = mobile.trim();
-        updates.normalizedMobile = normMob;
+      if (incomingPhones.all.length > 0) {
+        const merged = mergeCompanyPhones(existing.mobile, existing.additionalMobiles, incomingPhones.all);
+        const existingNorms = (existing.normalizedMobiles || []).join('|');
+        const nextNorms = merged.allNormalized.join('|');
+        if (!existing.mobile || existingNorms !== nextNorms) {
+          updates.mobile = merged.primary;
+          updates.additionalMobiles = merged.additional;
+          updates.normalizedMobile = merged.allNormalized[0] || '';
+          updates.normalizedMobiles = merged.allNormalized;
+        }
       }
       if (!existing.defaultSalespersonId && salespersonId) {
         updates.defaultSalespersonId = salespersonId;
         updates.defaultSalespersonName = salespersonName || 'Unassigned';
       }
       if (Object.keys(updates).length > 0) {
-        await updateDoc(doc(db, COLLECTIONS.COMPANIES, existing.id), cleanFirestoreData({
-          ...updates,
-          updatedAt: new Date().toISOString(),
-        })).catch(console.error);
+        await updateDoc(
+          doc(db, COLLECTIONS.COMPANIES, existing.id),
+          cleanFirestoreData({
+            ...updates,
+            updatedAt: new Date().toISOString(),
+          })
+        ).catch(console.error);
         Object.assign(existing, updates);
       }
       return existing;
@@ -1030,15 +1061,21 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       id: canonicalId,
       companyName: toCanonicalDisplayCompanyName(trimmed),
       normalizedName: toCompanyCanonicalKey(trimmed),
-      normalizedMobile: normalizeMobileNumber(mobile),
+      normalizedMobile: incomingPhones.allNormalized[0] || normalizeMobileNumber(mobile),
+      normalizedMobiles: incomingPhones.allNormalized,
       defaultSalespersonId: targetSpId,
       defaultSalespersonName: targetSpName,
-      mobile: mobile ? String(mobile).trim() : '',
+      mobile: incomingPhones.primary || (mobile ? String(mobile).trim() : ''),
+      additionalMobiles: incomingPhones.additional,
       createdAt: now,
       updatedAt: now,
     };
 
-    await setDoc(doc(db, COLLECTIONS.COMPANIES, canonicalId), cleanFirestoreData(newCompany));
+    try {
+      await setDoc(doc(db, COLLECTIONS.COMPANIES, canonicalId), cleanFirestoreData(newCompany));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.COMPANIES}/${canonicalId}`);
+    }
     return newCompany;
   };
 
@@ -1049,7 +1086,8 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       data.companyName,
       data.mobile,
       data.defaultSalespersonId,
-      data.defaultSalespersonName
+      data.defaultSalespersonName,
+      data.additionalMobiles
     );
 
     const updates: Partial<CompanyRecord> = {};
@@ -1067,10 +1105,17 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       updates.defaultSalespersonName = data.defaultSalespersonName;
     }
     if (Object.keys(updates).length > 0) {
-      await updateDoc(doc(db, COLLECTIONS.COMPANIES, canonical.id), cleanFirestoreData({
-        ...updates,
-        updatedAt: new Date().toISOString(),
-      }));
+      try {
+        await updateDoc(
+          doc(db, COLLECTIONS.COMPANIES, canonical.id),
+          cleanFirestoreData({
+            ...updates,
+            updatedAt: new Date().toISOString(),
+          })
+        );
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `${COLLECTIONS.COMPANIES}/${canonical.id}`);
+      }
       Object.assign(canonical, updates);
     }
 
@@ -1087,10 +1132,22 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     if (updates.companyName) {
       payload.normalizedName = toCompanyCanonicalKey(updates.companyName);
     }
-    if (updates.mobile) {
-      payload.normalizedMobile = normalizeMobileNumber(updates.mobile);
+    if (updates.mobile !== undefined || updates.additionalMobiles !== undefined) {
+      const nextPrimary = updates.mobile !== undefined ? updates.mobile : existingComp?.mobile;
+      const nextAdditional =
+        updates.additionalMobiles !== undefined ? updates.additionalMobiles : existingComp?.additionalMobiles;
+      const parsed = mergeCompanyPhones(nextPrimary, nextAdditional);
+      payload.mobile = parsed.primary;
+      payload.additionalMobiles = parsed.additional;
+      payload.normalizedMobile = parsed.allNormalized[0] || '';
+      payload.normalizedMobiles = parsed.allNormalized;
     }
-    await updateDoc(doc(db, COLLECTIONS.COMPANIES, id), cleanFirestoreData(payload));
+
+    try {
+      await updateDoc(doc(db, COLLECTIONS.COMPANIES, id), cleanFirestoreData(payload));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `${COLLECTIONS.COMPANIES}/${id}`);
+    }
 
     // When updating company, also cascade to all linked projects
     const targetSpId =
@@ -1129,6 +1186,378 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         })
       );
     }
+  };
+
+  const bulkImportCompanies = async (
+    rows: CompanyImportRow[],
+    options: {
+      duplicateMode: 'skip' | 'merge';
+      fallbackSalespersonId?: string;
+    },
+    onProgress?: (progress: CompanyImportProgress) => void
+  ): Promise<CompanyImportResult> => {
+    if (!isAdmin) {
+      throw new Error('Unauthorized: Only Administrators can bulk import companies.');
+    }
+
+    const now = new Date().toISOString();
+    const errors: string[] = [];
+    const autoCreatedSalespersons: string[] = [];
+
+    // 1. Build Salesperson lookup (case-insensitive)
+    const spMap = new Map<string, Salesperson>();
+    salespersons.forEach((sp) => {
+      if (sp.name) spMap.set(sp.name.trim().toLowerCase(), sp);
+    });
+
+    // Discover missing salesperson names to auto-create
+    const missingSpNames = new Map<string, string>(); // lower -> display name
+    for (const row of rows) {
+      const spName = (row.salespersonName || '').trim();
+      if (!spName) continue;
+      const lower = spName.toLowerCase();
+      if (!spMap.has(lower) && !missingSpNames.has(lower)) {
+        missingSpNames.set(lower, spName);
+      }
+    }
+
+    if (missingSpNames.size > 0) {
+      const totalNewSp = missingSpNames.size;
+      let spIdx = 0;
+      onProgress?.({
+        phase: 'salespersons',
+        current: 0,
+        total: totalNewSp,
+        message: `Creating ${totalNewSp} new salesperson${totalNewSp > 1 ? 's' : ''}...`,
+      });
+
+      for (const [lower, displayName] of missingSpNames.entries()) {
+        const slug = displayName
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+          .substring(0, 32);
+        const spId = slug ? `sp_${slug}` : `sp_${Date.now()}_${spIdx}`;
+        const newSp: Salesperson = {
+          id: spId,
+          name: displayName,
+          mobile: '',
+          email: '',
+          status: 'ACTIVE',
+          remarks: 'Auto-created during company bulk import',
+          createdAt: now,
+          updatedAt: now,
+        };
+        try {
+          await setDoc(doc(db, COLLECTIONS.SALESPERSONS, spId), cleanFirestoreData(newSp));
+          spMap.set(lower, newSp);
+          autoCreatedSalespersons.push(displayName);
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SALESPERSONS}/${spId}`);
+        }
+        spIdx++;
+        onProgress?.({
+          phase: 'salespersons',
+          current: spIdx,
+          total: totalNewSp,
+          message: `Created salesperson ${displayName} (${spIdx}/${totalNewSp})`,
+        });
+      }
+    }
+
+    // Determine fallback salesperson
+    const fallbackSp =
+      (options.fallbackSalespersonId && salespersons.find((s) => s.id === options.fallbackSalespersonId)) ||
+      Array.from(spMap.values()).find((s) => s.status === 'ACTIVE') ||
+      Array.from(spMap.values())[0];
+
+    // 2. Index existing companies by canonical key and ID
+    const existingByKey = new Map<string, CompanyRecord>();
+    const existingById = new Map<string, CompanyRecord>();
+    companies.forEach((c) => {
+      const key = toCompanyCanonicalKey(c.companyName);
+      if (key) existingByKey.set(key, c);
+      existingById.set(c.id, c);
+    });
+
+    // 3. Consolidate in-file rows by canonical company key (merges multi-row duplicates in same file)
+    interface ConsolidatedEntry {
+      id: string;
+      companyName: string;
+      normalizedName: string;
+      phones: string[];
+      salespersonId: string;
+      salespersonName: string;
+      contactPerson: string;
+      email: string;
+      remarks: string;
+    }
+
+    const consolidated = new Map<string, ConsolidatedEntry>();
+
+    rows.forEach((row, index) => {
+      const rawName = (row.companyName || '').trim();
+      if (!rawName) {
+        errors.push(`Row ${index + 1}: Skipped because Company Name is empty.`);
+        return;
+      }
+
+      const displayName = toCanonicalDisplayCompanyName(rawName);
+      const canonicalKey = toCompanyCanonicalKey(displayName);
+      const docId = generateCanonicalCompanyId(displayName);
+
+      // Parse phones (handles raw slash/comma string AND/OR pre-split fields)
+      const parsedFromRaw = parseMultiplePhones(row.rawPhone);
+      const mergedRowPhones = mergeCompanyPhones(
+        row.mobile || parsedFromRaw.primary,
+        [...(row.additionalMobiles || []), ...parsedFromRaw.additional]
+      );
+
+      // Resolve salesperson
+      const spKey = (row.salespersonName || '').trim().toLowerCase();
+      const matchedSp = (spKey && spMap.get(spKey)) || fallbackSp;
+      const resolvedSpId = matchedSp?.id || '';
+      const resolvedSpName = matchedSp?.name || (row.salespersonName || '').trim() || 'Unassigned';
+
+      const mapKey = canonicalKey || docId;
+      const existingEntry = consolidated.get(mapKey);
+
+      if (existingEntry) {
+        // Merge duplicate rows inside the same import file
+        const combined = mergeCompanyPhones(
+          existingEntry.phones[0],
+          existingEntry.phones.slice(1),
+          mergedRowPhones.all
+        );
+        existingEntry.phones = combined.all;
+        if (!existingEntry.contactPerson && row.contactPerson) {
+          existingEntry.contactPerson = row.contactPerson.trim();
+        }
+        if (!existingEntry.email && row.email) {
+          existingEntry.email = row.email.trim();
+        }
+        if (!existingEntry.remarks && row.remarks) {
+          existingEntry.remarks = row.remarks.trim();
+        }
+        if (spKey && matchedSp) {
+          existingEntry.salespersonId = resolvedSpId;
+          existingEntry.salespersonName = resolvedSpName;
+        }
+      } else {
+        consolidated.set(mapKey, {
+          id: docId,
+          companyName: displayName,
+          normalizedName: canonicalKey,
+          phones: mergedRowPhones.all,
+          salespersonId: resolvedSpId,
+          salespersonName: resolvedSpName,
+          contactPerson: (row.contactPerson || '').trim(),
+          email: (row.email || '').trim(),
+          remarks: (row.remarks || '').trim(),
+        });
+      }
+    });
+
+    // 4. Prepare Firestore write payloads
+    const operations: Array<{ id: string; data: CompanyRecord; isUpdate: boolean }> = [];
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+    let multiPhoneCount = 0;
+
+    for (const [mapKey, entry] of consolidated.entries()) {
+      const existingDoc = existingByKey.get(mapKey) || existingById.get(entry.id);
+
+      if (existingDoc) {
+        if (options.duplicateMode === 'skip') {
+          skipped++;
+          continue;
+        }
+        // Merge mode: combine phones and fill/update details
+        const merged = mergeCompanyPhones(existingDoc.mobile, existingDoc.additionalMobiles, entry.phones);
+        if (merged.additional.length > 0) multiPhoneCount++;
+        const updatedRecord: CompanyRecord = {
+          ...existingDoc,
+          companyName: entry.companyName || existingDoc.companyName,
+          normalizedName: entry.normalizedName || existingDoc.normalizedName,
+          mobile: merged.primary,
+          additionalMobiles: merged.additional,
+          normalizedMobile: merged.allNormalized[0] || '',
+          normalizedMobiles: merged.allNormalized,
+          defaultSalespersonId: entry.salespersonId || existingDoc.defaultSalespersonId,
+          defaultSalespersonName: entry.salespersonName || existingDoc.defaultSalespersonName,
+          contactPerson: entry.contactPerson || existingDoc.contactPerson || '',
+          email: entry.email || existingDoc.email || '',
+          remarks: entry.remarks || existingDoc.remarks || '',
+          updatedAt: now,
+        };
+        operations.push({ id: existingDoc.id, data: updatedRecord, isUpdate: true });
+        updated++;
+      } else {
+        const parsed = mergeCompanyPhones(entry.phones[0], entry.phones.slice(1));
+        if (parsed.additional.length > 0) multiPhoneCount++;
+        const newRecord: CompanyRecord = {
+          id: entry.id,
+          companyName: entry.companyName,
+          normalizedName: entry.normalizedName,
+          mobile: parsed.primary,
+          additionalMobiles: parsed.additional,
+          normalizedMobile: parsed.allNormalized[0] || '',
+          normalizedMobiles: parsed.allNormalized,
+          defaultSalespersonId: entry.salespersonId,
+          defaultSalespersonName: entry.salespersonName,
+          contactPerson: entry.contactPerson,
+          email: entry.email,
+          remarks: entry.remarks,
+          createdAt: now,
+          updatedAt: now,
+        };
+        operations.push({ id: entry.id, data: newRecord, isUpdate: false });
+        created++;
+      }
+    }
+
+    // 5. Execute in chunked Firestore writeBatches (max 400 per batch)
+    const BATCH_SIZE = 400;
+    const totalOps = operations.length;
+    onProgress?.({
+      phase: 'companies',
+      current: 0,
+      total: totalOps,
+      message: `Saving ${totalOps} companies to database...`,
+    });
+
+    for (let i = 0; i < totalOps; i += BATCH_SIZE) {
+      const chunk = operations.slice(i, i + BATCH_SIZE);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        const ref = doc(db, COLLECTIONS.COMPANIES, op.id);
+        batch.set(ref, cleanFirestoreData(op.data), { merge: op.isUpdate });
+      }
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.COMPANIES);
+      }
+      const processed = Math.min(i + chunk.length, totalOps);
+      onProgress?.({
+        phase: 'companies',
+        current: processed,
+        total: totalOps,
+        message: `Saved ${processed} of ${totalOps} companies...`,
+      });
+    }
+
+    onProgress?.({
+      phase: 'done',
+      current: totalOps,
+      total: totalOps,
+      message: 'Company import complete',
+    });
+
+    return {
+      created,
+      updated,
+      skipped,
+      multiPhoneCount,
+      autoCreatedSalespersons,
+      errors,
+    };
+  };
+
+  const deleteAllCompaniesAndProjects = async (
+    onProgress?: (progress: DataResetProgress) => void
+  ): Promise<DataResetResult> => {
+    if (!isAdmin) {
+      throw new Error('Unauthorized: Only Administrators can delete all companies and projects.');
+    }
+
+    onProgress?.({
+      phase: 'Scanning collections to clear...',
+      deletedCount: 0,
+      totalCount: 0,
+    });
+
+    const targets: Array<{ key: keyof DataResetResult; path: string; label: string }> = [
+      { key: 'companiesDeleted', path: COLLECTIONS.COMPANIES, label: 'Companies' },
+      { key: 'projectsDeleted', path: COLLECTIONS.PROJECTS, label: 'Projects' },
+      { key: 'invoicesDeleted', path: COLLECTIONS.INVOICES, label: 'Invoices' },
+      { key: 'paymentsDeleted', path: COLLECTIONS.PAYMENTS, label: 'Payment Receipts' },
+      { key: 'followupsDeleted', path: COLLECTIONS.PAYMENT_FOLLOWUPS, label: 'Payment Follow-Ups' },
+      { key: 'countersReset', path: COLLECTIONS.COUNTERS, label: 'Project Counters' },
+    ];
+
+    const docsByTarget: Array<{
+      key: keyof DataResetResult;
+      path: string;
+      label: string;
+      refs: Array<ReturnType<typeof doc>>;
+    }> = [];
+
+    let totalToDelete = 0;
+
+    for (const t of targets) {
+      try {
+        const snap = await getDocs(collection(db, t.path));
+        const refs = snap.docs.map((d) => d.ref);
+        docsByTarget.push({ ...t, refs });
+        totalToDelete += refs.length;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, t.path);
+      }
+    }
+
+    const result: DataResetResult = {
+      companiesDeleted: 0,
+      projectsDeleted: 0,
+      invoicesDeleted: 0,
+      paymentsDeleted: 0,
+      followupsDeleted: 0,
+      countersReset: 0,
+    };
+
+    const BATCH_SIZE = 400;
+    let deletedSoFar = 0;
+
+    for (const target of docsByTarget) {
+      if (target.refs.length === 0) continue;
+
+      for (let i = 0; i < target.refs.length; i += BATCH_SIZE) {
+        const chunk = target.refs.slice(i, i + BATCH_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((ref) => batch.delete(ref));
+        try {
+          await batch.commit();
+        } catch (error) {
+          handleFirestoreError(error, OperationType.DELETE, target.path);
+        }
+        deletedSoFar += chunk.length;
+        result[target.key] += chunk.length;
+        onProgress?.({
+          phase: `Clearing ${target.label}...`,
+          deletedCount: deletedSoFar,
+          totalCount: totalToDelete,
+        });
+      }
+    }
+
+    // Explicitly initialize projects sequence counter to 0 so next code starts cleanly at PRJ-0001
+    try {
+      await setDoc(doc(db, COLLECTIONS.COUNTERS, 'projects'), {
+        lastNumber: 0,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.COUNTERS}/projects`);
+    }
+
+    onProgress?.({
+      phase: 'Database reset complete',
+      deletedCount: totalToDelete,
+      totalCount: totalToDelete,
+    });
+
+    return result;
   };
 
   const findCompanyByName = (name: string): CompanyRecord | undefined => {
@@ -2713,6 +3142,8 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         addCompany,
         getOrCreateCanonicalCompany,
         updateCompany,
+        bulkImportCompanies,
+        deleteAllCompaniesAndProjects,
         findCompanyByName,
         findCanonicalCompany,
         checkDuplicateCompany,

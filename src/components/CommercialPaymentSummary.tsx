@@ -746,9 +746,13 @@ export const CommercialPaymentSummary: React.FC<CommercialPaymentSummaryProps> =
                     <td className="py-2.5 px-3 whitespace-nowrap">
                       <div className="font-bold text-[#172033]">
                         {item.periodType === 'EXTENSION' ? (
-                          <span className="text-[#B45309]">⚡ Extension ({item.durationDays || 7} Days)</span>
+                          <span className="text-[#B45309]">
+                            ⚡ {item.monthLabel || `Extension (${item.durationDays || 7} Days)`}
+                          </span>
                         ) : item.periodType === 'ORIGINAL' ? (
-                          <span className="text-[#1E293B]">Original Hire ({item.durationDays || 20} Days)</span>
+                          <span className="text-[#1E293B]">
+                            {item.monthLabel || `Original Hire (${item.durationDays || 20} Days)`}
+                          </span>
                         ) : (
                           `${item.periodNumber ? `Month ${item.periodNumber}: ` : ''}${item.monthLabel}`
                         )}

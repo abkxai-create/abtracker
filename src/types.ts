@@ -76,10 +76,54 @@ export interface CompanyRecord {
   defaultSalespersonName: string;
   contactPerson?: string;
   mobile?: string;
+  additionalMobiles?: string[];
+  normalizedMobiles?: string[];
   email?: string;
   remarks?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CompanyImportRow {
+  companyName: string;
+  rawPhone?: string;
+  mobile?: string;
+  additionalMobiles?: string[];
+  salespersonName?: string;
+  contactPerson?: string;
+  email?: string;
+  remarks?: string;
+}
+
+export interface CompanyImportProgress {
+  phase: 'salespersons' | 'companies' | 'done';
+  current: number;
+  total: number;
+  message: string;
+}
+
+export interface CompanyImportResult {
+  created: number;
+  updated: number;
+  skipped: number;
+  multiPhoneCount: number;
+  autoCreatedSalespersons: string[];
+  errors: string[];
+}
+
+export interface DataResetProgress {
+  phase: string;
+  deletedCount: number;
+  totalCount: number;
+}
+
+export interface DataResetResult {
+  companiesDeleted: number;
+  projectsDeleted: number;
+  invoicesDeleted: number;
+  paymentsDeleted: number;
+  followupsDeleted: number;
+  countersReset: number;
 }
 
 export interface ProjectInvoice {

@@ -6,7 +6,12 @@ import { CompanyRecord, Project, PaymentReceipt } from '../types';
 import { formatAED } from '../utils/commercialUtils';
 import { formatDateDDMMYYYY, toInputDateFormat } from '../utils/dateUtils';
 import { getWhatsAppUrl } from '../utils/whatsapp';
-import { isCompanyMatch, toCompanyCanonicalKey } from '../utils/companyUtils';
+import {
+  isCompanyMatch,
+  toCompanyCanonicalKey,
+  getCompanyAllPhones,
+  parseMultiplePhones,
+} from '../utils/companyUtils';
 import { AnimatedNumber } from './AnimatedNumber';
 import * as XLSX from 'xlsx';
 import {
@@ -39,12 +44,16 @@ import {
   Check,
   Loader2,
   MessageSquare,
+  Upload,
+  Trash2,
 } from 'lucide-react';
 
 export interface CompaniesViewProps {
   onViewProject: (project: Project) => void;
   onEditProject?: (project: Project) => void;
-  onOpenAddModal?: () => void;
+  onOpenAddModal?: (companyName?: string) => void;
+  onOpenCompanyImport?: () => void;
+  onOpenDataReset?: () => void;
   initialSelectedCompanyId?: string | null;
   onClearInitialCompany?: () => void;
 }
@@ -53,6 +62,8 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
   onViewProject,
   onEditProject,
   onOpenAddModal,
+  onOpenCompanyImport,
+  onOpenDataReset,
   initialSelectedCompanyId = null,
   onClearInitialCompany,
 }) => {
@@ -68,8 +79,11 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
     updateCompany,
     addPaymentReceipt,
   } = useProjects();
-  const { userProfile } = useAuth();
-  const isAdmin = userProfile?.role === 'ADMIN' && userProfile?.approvalStatus === 'APPROVED';
+  const { userProfile, currentUser } = useAuth();
+  const cleanEmail = (currentUser?.email || '').toLowerCase().trim();
+  const isAdmin =
+    cleanEmail === 'abkxai@gmail.com' ||
+    (userProfile?.role === 'ADMIN' && userProfile?.approvalStatus === 'APPROVED');
 
   // Navigation: selected company for deep-dive dossier view (null = directory view)
   const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(initialSelectedCompanyId);
@@ -100,6 +114,8 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
   const [modalCompSalespersonId, setModalCompSalespersonId] = useState('');
   const [modalCompContact, setModalCompContact] = useState('');
   const [modalCompMobile, setModalCompMobile] = useState('');
+  const [modalCompAdditionalMobiles, setModalCompAdditionalMobiles] = useState<string[]>([]);
+  const [modalNewExtraMobile, setModalNewExtraMobile] = useState('');
   const [modalCompEmail, setModalCompEmail] = useState('');
   const [modalCompRemarks, setModalCompRemarks] = useState('');
   const [companySubmitting, setCompanySubmitting] = useState(false);
@@ -207,12 +223,16 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
   // Filtered Companies for Directory View
   const filteredCompanies = useMemo(() => {
     return enrichedCompanies.filter((comp) => {
-      // Search query filter
+      // Search query filter (includes primary & all additional phone numbers)
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchesName = comp.companyName.toLowerCase().includes(q);
         const matchesContact = (comp.contactPerson || '').toLowerCase().includes(q);
-        const matchesPhone = (comp.mobile || '').toLowerCase().includes(q);
+        const allPhones = getCompanyAllPhones(comp);
+        const matchesPhone =
+          (comp.mobile || '').toLowerCase().includes(q) ||
+          allPhones.some((p) => p.toLowerCase().includes(q)) ||
+          (comp.normalizedMobiles || []).some((p) => p.toLowerCase().includes(q));
         const matchesSalesperson = (comp.defaultSalespersonName || '').toLowerCase().includes(q);
         if (!matchesName && !matchesContact && !matchesPhone && !matchesSalesperson) {
           return false;
@@ -274,6 +294,8 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
     setModalCompSalespersonId(activeSalespersons[0]?.id || '');
     setModalCompContact('');
     setModalCompMobile('');
+    setModalCompAdditionalMobiles([]);
+    setModalNewExtraMobile('');
     setModalCompEmail('');
     setModalCompRemarks('');
     setCompanyFormError(null);
@@ -286,11 +308,31 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
     setModalCompName(comp.companyName);
     setModalCompSalespersonId(comp.defaultSalespersonId || '');
     setModalCompContact(comp.contactPerson || '');
-    setModalCompMobile(comp.mobile || '');
+    const allPhones = getCompanyAllPhones(comp);
+    setModalCompMobile(allPhones[0] || comp.mobile || '');
+    setModalCompAdditionalMobiles(allPhones.slice(1));
+    setModalNewExtraMobile('');
     setModalCompEmail(comp.email || '');
     setModalCompRemarks(comp.remarks || '');
     setCompanyFormError(null);
     setCompanyModalOpen(true);
+  };
+
+  const handleAddExtraMobile = () => {
+    const parsed = parseMultiplePhones(modalNewExtraMobile);
+    if (parsed.all.length === 0) return;
+    setModalCompAdditionalMobiles((prev) => {
+      const existing = new Set([modalCompMobile.trim(), ...prev].filter(Boolean));
+      const next = [...prev];
+      for (const num of parsed.all) {
+        if (!existing.has(num)) {
+          next.push(num);
+          existing.add(num);
+        }
+      }
+      return next;
+    });
+    setModalNewExtraMobile('');
   };
 
   const handleSaveCompany = async (e: React.FormEvent) => {
@@ -307,6 +349,16 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
     const sp = salespersons.find((s) => s.id === modalCompSalespersonId);
     const spName = sp ? sp.name : 'Unassigned';
 
+    // Support slash/comma pasted directly into Primary Mobile or Pending Extra input
+    const parsedPrimary = parseMultiplePhones(modalCompMobile);
+    const parsedPendingExtra = parseMultiplePhones(modalNewExtraMobile);
+    const primaryMobile = parsedPrimary.primary || modalCompMobile.trim();
+    const combinedAdditional = [
+      ...parsedPrimary.additional,
+      ...modalCompAdditionalMobiles,
+      ...parsedPendingExtra.all,
+    ].filter((num) => num && num !== primaryMobile);
+
     setCompanySubmitting(true);
     setCompanyFormError(null);
 
@@ -317,7 +369,8 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
           defaultSalespersonId: modalCompSalespersonId,
           defaultSalespersonName: spName,
           contactPerson: modalCompContact.trim(),
-          mobile: modalCompMobile.trim(),
+          mobile: primaryMobile,
+          additionalMobiles: combinedAdditional,
           email: modalCompEmail.trim(),
           remarks: modalCompRemarks.trim(),
         });
@@ -329,7 +382,8 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
           defaultSalespersonId: modalCompSalespersonId,
           defaultSalespersonName: spName,
           contactPerson: modalCompContact.trim(),
-          mobile: modalCompMobile.trim(),
+          mobile: primaryMobile,
+          additionalMobiles: combinedAdditional,
           email: modalCompEmail.trim(),
           remarks: modalCompRemarks.trim(),
         });
@@ -459,7 +513,7 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
             {onOpenAddModal && (
               <button
                 type="button"
-                onClick={() => onOpenAddModal()}
+                onClick={() => onOpenAddModal(currentCompany.companyName)}
                 className="flex items-center gap-1.5 text-xs font-bold text-white bg-[#2563EB] hover:bg-blue-700 px-3.5 py-1.5 rounded-lg transition cursor-pointer shadow-xs active:scale-95"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -499,19 +553,29 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
                 </div>
               </div>
 
-              {/* Direct Quick Actions: WhatsApp & Phone */}
+              {/* Direct Quick Actions: WhatsApp & Phone (Primary + Additional Numbers) */}
               <div className="flex items-center gap-2 pt-1 flex-wrap">
-                {currentCompany.mobile && (
+                {getCompanyAllPhones(currentCompany).map((phoneNum, idx) => (
                   <a
-                    href={getWhatsAppUrl(currentCompany.mobile, `Hello ${currentCompany.contactPerson || currentCompany.companyName}, regarding your projects with AB TRACKER:`)}
+                    key={phoneNum}
+                    href={getWhatsAppUrl(
+                      phoneNum,
+                      `Hello ${currentCompany.contactPerson || currentCompany.companyName}, regarding your projects with AB TRACKER:`
+                    )}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#16A34A]/20 hover:bg-[#16A34A]/30 text-[#4ADE80] border border-[#16A34A]/40 rounded-lg text-xs font-semibold transition cursor-pointer"
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer font-mono tabular-nums ${
+                      idx === 0
+                        ? 'bg-[#16A34A]/20 hover:bg-[#16A34A]/30 text-[#4ADE80] border border-[#16A34A]/40'
+                        : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
+                    }`}
                   >
-                    <MessageSquare className="w-3.5 h-3.5" />
-                    <span>WhatsApp ({currentCompany.mobile})</span>
+                    <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {idx === 0 ? `WhatsApp (${phoneNum})` : phoneNum}
+                    </span>
                   </a>
-                )}
+                ))}
                 {currentCompany.email && (
                   <a
                     href={`mailto:${currentCompany.email}`}
@@ -949,16 +1013,48 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
                   <span className="font-bold text-[#0F172A] text-sm">{currentCompany.companyName}</span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                   <div>
                     <span className="text-slate-400 block text-[11px]">Contact Person:</span>
                     <span className="font-semibold text-slate-800">{currentCompany.contactPerson || 'Not Specified'}</span>
                   </div>
                   <div>
-                    <span className="text-slate-400 block text-[11px]">Phone / Mobile:</span>
-                    <span className="font-mono font-semibold text-slate-800">{currentCompany.mobile || 'Not Specified'}</span>
+                    <span className="text-slate-400 block text-[11px]">Primary Phone / Mobile:</span>
+                    <span className="font-mono tabular-nums font-semibold text-slate-800">
+                      {currentCompany.mobile || 'Not Specified'}
+                    </span>
                   </div>
                 </div>
+
+                {getCompanyAllPhones(currentCompany).length > 1 && (
+                  <div className="pt-1">
+                    <span className="text-slate-400 block text-[11px] mb-1">Additional Phone Numbers:</span>
+                    <div className="flex flex-wrap gap-2">
+                      {getCompanyAllPhones(currentCompany)
+                        .slice(1)
+                        .map((extraNum) => (
+                          <div
+                            key={extraNum}
+                            className="inline-flex items-center gap-2 px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg font-mono tabular-nums text-xs text-slate-800"
+                          >
+                            <Phone className="w-3 h-3 text-slate-400" />
+                            <span>{extraNum}</span>
+                            <a
+                              href={getWhatsAppUrl(
+                                extraNum,
+                                `Hello ${currentCompany.contactPerson || currentCompany.companyName}, this is AB TRACKER:`
+                              )}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[#16A34A] hover:underline font-sans text-[11px] font-semibold"
+                            >
+                              WhatsApp
+                            </a>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="pt-1">
                   <span className="text-slate-400 block text-[11px]">Email Address:</span>
@@ -1015,17 +1111,27 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
 
                 <div className="pt-2 border-t border-slate-100">
                   <span className="text-slate-400 block text-[11px]">Direct WhatsApp Communication:</span>
-                  {currentCompany.mobile ? (
-                    <div className="mt-1">
-                      <a
-                        href={getWhatsAppUrl(currentCompany.mobile, `Hello ${currentCompany.contactPerson || currentCompany.companyName}, this is AB TRACKER Regarding your active projects:`)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 px-3 py-1.5 bg-[#16A34A] hover:bg-emerald-700 text-white font-bold rounded-lg transition text-xs shadow-xs"
-                      >
-                        <MessageSquare className="w-3.5 h-3.5" />
-                        <span>Send WhatsApp Message to {currentCompany.mobile}</span>
-                      </a>
+                  {getCompanyAllPhones(currentCompany).length > 0 ? (
+                    <div className="mt-1.5 flex flex-wrap gap-2">
+                      {getCompanyAllPhones(currentCompany).map((phoneNum, idx) => (
+                        <a
+                          key={phoneNum}
+                          href={getWhatsAppUrl(
+                            phoneNum,
+                            `Hello ${currentCompany.contactPerson || currentCompany.companyName}, this is AB TRACKER regarding your active projects:`
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold rounded-lg transition text-xs shadow-xs font-mono tabular-nums ${
+                            idx === 0
+                              ? 'bg-[#16A34A] hover:bg-emerald-700 text-white'
+                              : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          }`}
+                        >
+                          <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                          <span>{phoneNum}</span>
+                        </a>
+                      ))}
                     </div>
                   ) : (
                     <p className="text-slate-400 text-xs italic mt-1">No mobile number registered for WhatsApp</p>
@@ -1271,15 +1377,35 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {isAdmin && onOpenDataReset && (companies.length > 0 || allProjectsEver.length > 0) && (
+              <button
+                type="button"
+                onClick={onOpenDataReset}
+                className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA] font-semibold rounded-xl text-xs transition cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Reset Data</span>
+              </button>
+            )}
+            {isAdmin && onOpenCompanyImport && (
+              <button
+                type="button"
+                onClick={onOpenCompanyImport}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 text-[#0F172A] border border-[#CBD5E1] font-semibold rounded-xl text-xs transition cursor-pointer shadow-2xs whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3.5 h-3.5 text-[#2563EB]" />
+                <span>Import Companies</span>
+              </button>
+            )}
             {isAdmin && (
               <button
                 type="button"
                 onClick={handleOpenAddCompany}
-                className="flex items-center gap-1.5 px-4 py-2 bg-[#2563EB] hover:bg-blue-700 text-white font-bold rounded-xl text-xs transition cursor-pointer shadow-xs active:scale-95 shrink-0"
+                className="flex items-center gap-1.5 px-4 py-2 bg-[#2563EB] hover:bg-blue-700 text-white font-bold rounded-xl text-xs transition cursor-pointer shadow-xs active:scale-95 whitespace-nowrap shrink-0"
               >
                 <Plus className="w-4 h-4" />
-                <span>+ Add Company</span>
+                <span>Add Company</span>
               </button>
             )}
           </div>
@@ -1393,10 +1519,40 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
       {/* Companies Directory Table */}
       <div className="bg-white rounded-xl border border-[#E2E8F0] shadow-2xs overflow-hidden">
         {filteredCompanies.length === 0 ? (
-          <div className="p-12 text-center space-y-2">
+          <div className="p-12 text-center space-y-3">
             <Building2 className="w-10 h-10 text-slate-300 mx-auto" />
-            <p className="text-sm font-bold text-[#0F172A]">No client companies found</p>
-            <p className="text-xs text-[#64748B]">Try clearing your search query or filter settings.</p>
+            <div>
+              <p className="text-sm font-bold text-[#0F172A]">
+                {companies.length === 0 ? 'No companies in your directory yet' : 'No matching client companies found'}
+              </p>
+              <p className="text-xs text-[#64748B] mt-1">
+                {companies.length === 0
+                  ? 'Import your Excel/CSV company list (including rows with multiple phone numbers) or add a company manually.'
+                  : 'Try clearing your search query or filter settings.'}
+              </p>
+            </div>
+            {companies.length === 0 && isAdmin && (
+              <div className="flex items-center justify-center gap-2 pt-1">
+                {onOpenCompanyImport && (
+                  <button
+                    type="button"
+                    onClick={onOpenCompanyImport}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#2563EB] hover:bg-blue-700 text-white font-semibold rounded-xl text-xs transition cursor-pointer shadow-xs"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Import Companies from Excel / CSV</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleOpenAddCompany}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 text-[#334155] border border-[#CBD5E1] font-semibold rounded-xl text-xs transition cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Manually</span>
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -1445,16 +1601,32 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
                       </td>
 
                       <td className="py-3 px-4">
-                        <div>
-                          <span className="font-semibold text-slate-800 block text-[11px]">
-                            {comp.contactPerson || '-'}
-                          </span>
-                          {comp.mobile && (
-                            <span className="font-mono text-[10px] text-slate-400">
-                              {comp.mobile}
-                            </span>
-                          )}
-                        </div>
+                        {(() => {
+                          const allPhones = getCompanyAllPhones(comp);
+                          const primaryPhone = allPhones[0] || comp.mobile || '';
+                          const extraPhones = allPhones.slice(1);
+                          return (
+                            <div title={allPhones.length > 0 ? allPhones.join(' / ') : undefined}>
+                              {comp.contactPerson && (
+                                <span className="font-semibold text-slate-800 block text-[11px]">
+                                  {comp.contactPerson}
+                                </span>
+                              )}
+                              {primaryPhone ? (
+                                <div className="flex items-center gap-1.5 font-mono tabular-nums text-[11px] text-slate-700">
+                                  <span>{primaryPhone}</span>
+                                  {extraPhones.length > 0 && (
+                                    <span className="text-[10px] font-sans font-semibold text-[#2563EB]">
+                                      +{extraPhones.length} more
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">—</span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       <td className="py-3 px-4 text-center">
@@ -1581,14 +1753,65 @@ export const CompaniesView: React.FC<CompaniesViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-[#334155] mb-1">Mobile (WhatsApp)</label>
+                  <label className="block text-xs font-bold text-[#334155] mb-1">Primary Mobile (WhatsApp)</label>
                   <input
                     type="text"
                     value={modalCompMobile}
                     onChange={(e) => setModalCompMobile(e.target.value)}
-                    placeholder="e.g. 050-1234567"
+                    placeholder="e.g. 0501011657"
                     className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl font-mono text-xs text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
                   />
+                </div>
+              </div>
+
+              {/* Additional Phone Numbers Manager */}
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-[#334155]">
+                  Additional Phone Numbers
+                </label>
+                {modalCompAdditionalMobiles.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {modalCompAdditionalMobiles.map((num, idx) => (
+                      <div
+                        key={`${num}-${idx}`}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 border border-[#CBD5E1] rounded-lg font-mono text-xs text-[#0F172A]"
+                      >
+                        <span>{num}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setModalCompAdditionalMobiles((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-slate-400 hover:text-red-600 cursor-pointer"
+                          title="Remove number"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={modalNewExtraMobile}
+                    onChange={(e) => setModalNewExtraMobile(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddExtraMobile();
+                      }
+                    }}
+                    placeholder="Add number or paste slash-separated e.g. 0569934694/0545613877"
+                    className="flex-1 px-3 py-1.5 bg-white border border-[#CBD5E1] rounded-xl font-mono text-xs text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddExtraMobile}
+                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-[#0F172A] font-semibold rounded-lg text-xs transition cursor-pointer whitespace-nowrap"
+                  >
+                    + Add
+                  </button>
                 </div>
               </div>
 
